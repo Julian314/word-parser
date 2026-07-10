@@ -1,0 +1,336 @@
+"""Word (.docx) template extraction for the treaty drafting pipeline.
+
+The module is split into three responsibilities so the tricky, non-portable
+part is isolated and the rest stays testable:
+
+1. :class:`WordApplication` - a hardened context manager around the MS Word COM
+   automation server (Windows-only).
+2. :func:`iter_raw_paragraphs` - turns an open Word document into a flat stream
+   of :class:`RawParagraph` records (Windows-only, all COM access lives here).
+3. :class:`HierarchyBuilder` - a **pure**, platform-independent function that
+   turns that flat stream into a :class:`~models.DocumentNode` tree.  It can be
+   unit-tested on any OS with synthetic records.
+
+:class:`DocxTemplateParser` wires the three together into a single
+``parse()`` -> :class:`~models.ParsedDocument` call.
+
+``pywin32`` is imported lazily so this module can be imported (and the pure
+logic tested) on non-Windows machines; a clear error is raised only if Word is
+actually needed.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+from dataclasses import dataclass, field
+from typing import Iterator, List, Optional
+
+from models import (
+    DocumentMetadata,
+    DocumentNode,
+    DocumentType,
+    Formatting,
+    ParsedDocument,
+    TableBlock,
+)
+
+try:  # pragma: no cover - import guard is environment specific
+    import win32com.client as _win32com_client
+except ImportError:  # pragma: no cover
+    _win32com_client = None
+
+
+# --- MS Word COM constants (defined locally; late-bound COM exposes no enums) ---
+_WD_ALERTS_NONE = 0
+_MSO_AUTOMATION_SECURITY_FORCE_DISABLE = 3  # block macros in opened documents
+_WD_INFORMATION_WITH_IN_TABLE = 12  # Range.Information() key: paragraph is in a table
+_WD_OUTLINE_LEVEL_BODY_TEXT = 10  # OutlineLevel value meaning "not a heading"
+_WD_UNDEFINED = 9999999  # COM sentinel returned for "mixed"/undefined properties
+_WD_ALIGNMENT = {0: "left", 1: "center", 2: "right", 3: "justify"}
+
+# Word control characters: \r paragraph mark, \x07 cell mark, \x0b soft break,
+# \f page break.  Stripped so downstream text is clean.
+_CONTROL_CHARS = re.compile(r"[\r\x07\x0b\f]")
+
+
+def _clean_word_text(text: str) -> str:
+    """Remove Word's internal control markers and surrounding whitespace."""
+    return _CONTROL_CHARS.sub("", text or "").strip()
+
+
+@dataclass
+class RawParagraph:
+    """A flat, COM-free record of one paragraph (or one table) from Word.
+
+    This is the hand-off boundary between the Windows-specific extraction and
+    the pure tree builder.  Exactly one of ``text`` (a normal/heading paragraph)
+    or ``table`` (a whole table emitted at its position in the flow) is set.
+    """
+
+    text: str = ""
+    list_string: str = ""
+    list_level: int = 0
+    outline_level: Optional[int] = None
+    formatting: Formatting = field(default_factory=Formatting)
+    table: Optional[TableBlock] = None
+
+
+class WordApplication:
+    """Context manager owning a dedicated, headless MS Word process.
+
+    Uses ``DispatchEx`` to start an isolated Word instance (so we never quit a
+    Word window the user already had open) and disables alerts and macros for
+    safe, unattended automation.  The process is always terminated on exit, even
+    if extraction raises.
+    """
+
+    def __init__(self) -> None:
+        self._app = None
+
+    def __enter__(self):
+        if _win32com_client is None:
+            raise RuntimeError(
+                "pywin32 is not available. Word extraction requires Windows with "
+                "MS Word installed and `pip install pywin32`."
+            )
+        # DispatchEx starts a separate, dedicated Word process for isolation.
+        self._app = _win32com_client.DispatchEx("Word.Application")
+        self._app.Visible = False
+        self._app.DisplayAlerts = _WD_ALERTS_NONE
+        try:
+            self._app.AutomationSecurity = _MSO_AUTOMATION_SECURITY_FORCE_DISABLE
+        except Exception:  # pragma: no cover - property missing on some builds
+            pass
+        return self._app
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        if self._app is not None:
+            try:
+                self._app.Quit(SaveChanges=False)
+            except Exception:  # pragma: no cover - best-effort teardown
+                pass
+            finally:
+                self._app = None
+
+
+def _tri_state(value) -> Optional[bool]:
+    """Map a Word boolean-ish property to True / False / None (mixed)."""
+    if value == _WD_UNDEFINED:
+        return None
+    return bool(value)
+
+
+def _extract_formatting(paragraph) -> Formatting:
+    """Read paragraph-level style and font attributes via COM."""
+    rng = paragraph.Range
+    font = rng.Font
+
+    size = font.Size
+    font_size = None if size in (None, _WD_UNDEFINED) else float(size)
+
+    try:
+        style_name = str(paragraph.Style.NameLocal)
+    except Exception:  # pragma: no cover - defensive against odd styles
+        style_name = None
+
+    try:
+        alignment = _WD_ALIGNMENT.get(int(paragraph.Alignment))
+    except Exception:  # pragma: no cover
+        alignment = None
+
+    return Formatting(
+        style_name=style_name,
+        font_name=(str(font.Name) or None),
+        font_size_pt=font_size,
+        bold=_tri_state(font.Bold),
+        italic=_tri_state(font.Italic),
+        # Font.Underline is an enum: 0 = none, 9999999 = mixed, else a style.
+        underline=(None if font.Underline == _WD_UNDEFINED else bool(font.Underline)),
+        alignment=alignment,
+    )
+
+
+def _extract_table(table) -> TableBlock:
+    """Read a Word table into a rectangular grid of cleaned cell texts.
+
+    Merged cells can make row/cell iteration raise; failures are tolerated so a
+    problematic table degrades gracefully instead of aborting the whole parse.
+    """
+    rows: List[List[str]] = []
+    try:
+        for row in table.Rows:
+            cells: List[str] = []
+            try:
+                for cell in row.Cells:
+                    cells.append(_clean_word_text(cell.Range.Text))
+            except Exception:  # pragma: no cover - merged/complex cells
+                pass
+            rows.append(cells)
+    except Exception:  # pragma: no cover - merged/complex rows
+        pass
+    return TableBlock(rows=rows)
+
+
+def iter_raw_paragraphs(doc) -> Iterator[RawParagraph]:
+    """Yield :class:`RawParagraph` records from an open Word document.
+
+    Tables are emitted once, as a single record, at the position of their first
+    paragraph; the individual cell paragraphs are skipped so table text is not
+    flattened into the surrounding body.  All MS Word COM access is confined to
+    this function.
+    """
+    seen_tables: set[int] = set()
+
+    for para in doc.Paragraphs:
+        rng = para.Range
+
+        if rng.Information(_WD_INFORMATION_WITH_IN_TABLE):
+            table = rng.Tables(1)
+            key = int(table.Range.Start)
+            if key not in seen_tables:
+                seen_tables.add(key)
+                yield RawParagraph(table=_extract_table(table))
+            continue
+
+        text = _clean_word_text(rng.Text)
+        if not text:
+            continue
+
+        outline_level = int(para.OutlineLevel)
+        yield RawParagraph(
+            text=text,
+            list_string=str(rng.ListFormat.ListString or ""),
+            list_level=int(rng.ListFormat.ListLevelNumber or 0),
+            outline_level=outline_level,
+            formatting=_extract_formatting(para),
+        )
+
+
+class HierarchyBuilder:
+    """Builds a node tree from a flat :class:`RawParagraph` stream (pure logic).
+
+    A paragraph is treated as *structural* (i.e. it starts a new node) when it
+    is a numbered list item, or - when ``treat_heading_styles_as_structural`` is
+    enabled - when it uses a heading outline level / style.  Non-structural
+    paragraphs and tables are attached to the current node's content.
+
+    The builder has no dependency on Word or Windows and is fully unit-testable.
+    """
+
+    def __init__(self, treat_heading_styles_as_structural: bool = True) -> None:
+        self.treat_heading_styles_as_structural = treat_heading_styles_as_structural
+
+    @staticmethod
+    def _is_heading_style(style_name: Optional[str]) -> bool:
+        return bool(style_name) and style_name.strip().lower().startswith("heading")
+
+    def _is_structural(self, raw: RawParagraph) -> bool:
+        if raw.list_string:
+            return True
+        if not self.treat_heading_styles_as_structural:
+            return False
+        is_heading_outline = (
+            raw.outline_level is not None
+            and raw.outline_level < _WD_OUTLINE_LEVEL_BODY_TEXT
+        )
+        return is_heading_outline and self._is_heading_style(raw.formatting.style_name)
+
+    @staticmethod
+    def _depth(raw: RawParagraph) -> int:
+        """Unified 1-based depth: list level for numbered items, else outline level."""
+        if raw.list_string:
+            return max(1, raw.list_level)
+        if raw.outline_level is not None and raw.outline_level < _WD_OUTLINE_LEVEL_BODY_TEXT:
+            return raw.outline_level
+        return 1
+
+    def build(self, raw_paragraphs: Iterator[RawParagraph]) -> List[DocumentNode]:
+        # A depth-0 sentinel that anchors the stack and collects any pre-heading
+        # (orphan) content that appears before the first structural paragraph.
+        sentinel = DocumentNode(depth=0, heading_text="__ROOT__")
+        stack: List[DocumentNode] = [sentinel]
+
+        for raw in raw_paragraphs:
+            if raw.table is not None:
+                stack[-1].content.append(raw.table)
+                continue
+
+            if self._is_structural(raw):
+                depth = self._depth(raw)
+                node = DocumentNode(
+                    depth=depth,
+                    list_string=raw.list_string,
+                    list_level=raw.list_level,
+                    outline_level=raw.outline_level,
+                    heading_text=raw.text,
+                    heading_formatting=raw.formatting,
+                )
+                # Unwind to the nearest ancestor shallower than this node.
+                while len(stack) > 1 and stack[-1].depth >= depth:
+                    stack.pop()
+                stack[-1].children.append(node)
+                stack.append(node)
+            else:
+                stack[-1].add_paragraph(raw.text, raw.formatting)
+
+        root_nodes = sentinel.children
+
+        # Preserve any content that appeared before the first heading as an
+        # explicit intro node so it is never silently dropped.
+        if sentinel.content:
+            intro = DocumentNode(depth=1, heading_text="Document Introduction")
+            intro.content = sentinel.content
+            root_nodes.insert(0, intro)
+
+        return root_nodes
+
+
+class DocxTemplateParser:
+    """Parses a single Word template into a :class:`~models.ParsedDocument`."""
+
+    def __init__(
+        self,
+        filepath: str,
+        document_type: DocumentType,
+        treat_heading_styles_as_structural: bool = True,
+    ) -> None:
+        self.filepath = os.path.abspath(filepath)
+        self.document_type = document_type
+        self._builder = HierarchyBuilder(treat_heading_styles_as_structural)
+        if not os.path.exists(self.filepath):
+            raise FileNotFoundError(f"Cannot find document at: {self.filepath}")
+
+    def _source_sha256(self) -> str:
+        digest = hashlib.sha256()
+        with open(self.filepath, "rb") as handle:
+            for chunk in iter(lambda: handle.read(65536), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    def parse(self) -> ParsedDocument:
+        """Open the document in Word, extract it, and build the parsed model."""
+        with WordApplication() as word_app:
+            word_version = str(getattr(word_app, "Version", "") or "") or None
+            doc = word_app.Documents.Open(
+                FileName=self.filepath,
+                ReadOnly=True,
+                AddToRecentFiles=False,
+                ConfirmConversions=False,
+                Visible=False,
+            )
+            try:
+                root_nodes = self._builder.build(iter_raw_paragraphs(doc))
+            finally:
+                doc.Close(SaveChanges=False)
+
+        metadata = DocumentMetadata(
+            document_type=self.document_type,
+            source_filename=os.path.basename(self.filepath),
+            content_sha256=self._source_sha256(),
+            word_version=word_version,
+        )
+        parsed = ParsedDocument(metadata=metadata, root_nodes=root_nodes)
+        parsed.assign_node_ids(prefix=self.document_type.value)
+        return parsed

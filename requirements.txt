@@ -1,0 +1,6 @@
+# Runtime dependencies. Target: Windows, Python 3.13.
+pydantic>=2.6,<3
+typing_extensions>=4.9
+
+# Windows-only: MS Word COM automation. Not installable on macOS/Linux.
+pywin32>=306; sys_platform == "win32"
