@@ -25,7 +25,7 @@ import hashlib
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Iterator, List, Optional
+from typing import Iterator, List, Optional, Tuple
 
 from models import (
     DocumentMetadata,
@@ -33,6 +33,7 @@ from models import (
     DocumentType,
     Formatting,
     ParsedDocument,
+    ShapeBlock,
     TableBlock,
 )
 
@@ -49,6 +50,7 @@ _WD_INFORMATION_WITH_IN_TABLE = 12  # Range.Information() key: paragraph is in a
 _WD_OUTLINE_LEVEL_BODY_TEXT = 10  # OutlineLevel value meaning "not a heading"
 _WD_UNDEFINED = 9999999  # COM sentinel returned for "mixed"/undefined properties
 _WD_ALIGNMENT = {0: "left", 1: "center", 2: "right", 3: "justify"}
+_MSO_GROUP = 6  # Shape.Type value for a grouped shape (holds child shapes)
 
 # Word control characters: \r paragraph mark, \x07 cell mark, \x0b soft break,
 # \f page break.  Stripped so downstream text is clean.
@@ -60,13 +62,30 @@ def _clean_word_text(text: str) -> str:
     return _CONTROL_CHARS.sub("", text or "").strip()
 
 
+def _clean_shape_text(text: str) -> str:
+    """Clean shape text while preserving its internal line/paragraph breaks.
+
+    Unlike body paragraphs, a text box usually holds several lines that matter
+    as a block, so Word paragraph marks (``\\r``) and soft breaks (``\\x0b``)
+    are converted to newlines rather than stripped.
+    """
+    if not text:
+        return ""
+    text = text.replace("\x07", "").replace("\f", "")
+    text = text.replace("\r", "\n").replace("\x0b", "\n")
+    lines = [line.rstrip() for line in text.split("\n")]
+    return "\n".join(lines).strip()
+
+
 @dataclass
 class RawParagraph:
-    """A flat, COM-free record of one paragraph (or one table) from Word.
+    """A flat, COM-free record of one paragraph, table, or shape from Word.
 
     This is the hand-off boundary between the Windows-specific extraction and
-    the pure tree builder.  Exactly one of ``text`` (a normal/heading paragraph)
-    or ``table`` (a whole table emitted at its position in the flow) is set.
+    the pure tree builder.  Exactly one payload is set per record: ``text`` (a
+    normal/heading paragraph), ``table`` (a whole table), or ``shape`` (the
+    wrapped text of a floating shape / text box), emitted at its position in the
+    document flow.
     """
 
     text: str = ""
@@ -75,6 +94,7 @@ class RawParagraph:
     outline_level: Optional[int] = None
     formatting: Formatting = field(default_factory=Formatting)
     table: Optional[TableBlock] = None
+    shape: Optional[ShapeBlock] = None
 
 
 class WordApplication:
@@ -173,18 +193,83 @@ def _extract_table(table) -> TableBlock:
     return TableBlock(rows=rows)
 
 
+def _iter_shape_text_blocks(shape) -> Iterator[ShapeBlock]:
+    """Yield a :class:`ShapeBlock` for a shape's wrapped text, recursing groups.
+
+    Grouped shapes hold their text on the child items rather than the group, so
+    groups are traversed recursively.  Any shape that raises or has no text is
+    skipped so one odd shape never aborts the parse.
+    """
+    try:
+        is_group = int(shape.Type) == _MSO_GROUP
+    except Exception:  # pragma: no cover - some shapes expose no Type
+        is_group = False
+
+    if is_group:
+        try:
+            for child in shape.GroupItems:
+                yield from _iter_shape_text_blocks(child)
+        except Exception:  # pragma: no cover - defensive
+            pass
+        return
+
+    try:
+        frame = shape.TextFrame
+        if frame.HasText:
+            text = _clean_shape_text(str(frame.TextRange.Text))
+            if text:
+                try:
+                    name = str(shape.Name)
+                except Exception:  # pragma: no cover
+                    name = ""
+                yield ShapeBlock(name=name, text=text)
+    except Exception:  # pragma: no cover - shape has no text frame
+        pass
+
+
+def _collect_shapes(doc) -> List[Tuple[int, ShapeBlock]]:
+    """Collect all shape text blocks paired with their anchor position.
+
+    The anchor's character offset lets the caller interleave each shape into the
+    paragraph stream at the point it is anchored, so its text attaches to the
+    correct section.  The list is sorted by that offset.
+    """
+    records: List[Tuple[int, ShapeBlock]] = []
+    try:
+        shapes = doc.Shapes
+    except Exception:  # pragma: no cover - document exposes no Shapes
+        return records
+
+    for shape in shapes:
+        try:
+            anchor_start = int(shape.Anchor.Start)
+        except Exception:  # pragma: no cover - unanchored -> place at start
+            anchor_start = 0
+        for block in _iter_shape_text_blocks(shape):
+            records.append((anchor_start, block))
+
+    records.sort(key=lambda record: record[0])
+    return records
+
+
 def iter_raw_paragraphs(doc) -> Iterator[RawParagraph]:
     """Yield :class:`RawParagraph` records from an open Word document.
 
-    Tables are emitted once, as a single record, at the position of their first
-    paragraph; the individual cell paragraphs are skipped so table text is not
-    flattened into the surrounding body.  All MS Word COM access is confined to
-    this function.
+    Emits body/heading paragraphs, tables, and the wrapped text of floating
+    shapes.  Tables are emitted once at the position of their first paragraph
+    (their cell paragraphs are skipped).  Shapes live in a separate Word
+    collection; each is interleaved right after the paragraph it is anchored to,
+    so its text attaches to the correct section.  All MS Word COM access is
+    confined to this function.
     """
+    shapes = _collect_shapes(doc)
+    shape_index = 0
+    shape_count = len(shapes)
     seen_tables: set[int] = set()
 
     for para in doc.Paragraphs:
         rng = para.Range
+        para_end = int(rng.End)
 
         if rng.Information(_WD_INFORMATION_WITH_IN_TABLE):
             table = rng.Tables(1)
@@ -192,20 +277,27 @@ def iter_raw_paragraphs(doc) -> Iterator[RawParagraph]:
             if key not in seen_tables:
                 seen_tables.add(key)
                 yield RawParagraph(table=_extract_table(table))
-            continue
+        else:
+            text = _clean_word_text(rng.Text)
+            if text:
+                yield RawParagraph(
+                    text=text,
+                    list_string=str(rng.ListFormat.ListString or ""),
+                    list_level=int(rng.ListFormat.ListLevelNumber or 0),
+                    outline_level=int(para.OutlineLevel),
+                    formatting=_extract_formatting(para),
+                )
 
-        text = _clean_word_text(rng.Text)
-        if not text:
-            continue
+        # Interleave any shapes anchored within this paragraph so their wrapped
+        # text attaches to the section this paragraph belongs to.
+        while shape_index < shape_count and shapes[shape_index][0] < para_end:
+            yield RawParagraph(shape=shapes[shape_index][1])
+            shape_index += 1
 
-        outline_level = int(para.OutlineLevel)
-        yield RawParagraph(
-            text=text,
-            list_string=str(rng.ListFormat.ListString or ""),
-            list_level=int(rng.ListFormat.ListLevelNumber or 0),
-            outline_level=outline_level,
-            formatting=_extract_formatting(para),
-        )
+    # Flush shapes anchored past the final paragraph (e.g. at the end mark).
+    while shape_index < shape_count:
+        yield RawParagraph(shape=shapes[shape_index][1])
+        shape_index += 1
 
 
 class HierarchyBuilder:
@@ -255,6 +347,10 @@ class HierarchyBuilder:
         for raw in raw_paragraphs:
             if raw.table is not None:
                 stack[-1].content.append(raw.table)
+                continue
+
+            if raw.shape is not None:
+                stack[-1].content.append(raw.shape)
                 continue
 
             if self._is_structural(raw):

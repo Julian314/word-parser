@@ -19,6 +19,7 @@ from models import (  # noqa: E402
     Formatting,
     ParagraphBlock,
     ParsedDocument,
+    ShapeBlock,
     TableBlock,
     TemplateLibrary,
 )
@@ -78,6 +79,20 @@ def test_table_is_attached_as_block():
     assert roots[0].content[0].rows[1] == ["A", "1.5"]
 
 
+def test_shape_is_attached_to_current_section():
+    raw = [
+        _heading("Cover", "1.", 1),
+        RawParagraph(shape=ShapeBlock(name="Text Box 1", text="Insert cover amount here.")),
+        _heading("Term", "2.", 1),
+        RawParagraph(shape=ShapeBlock(name="Text Box 2", text="State the treaty period.")),
+    ]
+    roots = HierarchyBuilder().build(iter(raw))
+
+    assert isinstance(roots[0].content[0], ShapeBlock)
+    assert roots[0].content[0].text == "Insert cover amount here."
+    assert roots[1].content[0].text == "State the treaty period."
+
+
 def test_heading_style_without_numbering_is_structural():
     raw = [
         RawParagraph(
@@ -114,6 +129,42 @@ def test_node_ids_and_json_round_trip():
     assert gc is not None
     assert gc.root_nodes[0].children[0].node_id == "GC.1.1"
     assert isinstance(next(gc.iter_nodes()), type(parsed.root_nodes[0]))
+
+
+def test_export_txt_round_trip_includes_shape_text(tmp_path=None):
+    import tempfile
+    from pathlib import Path
+
+    import export_txt
+    from template_store import TemplateStore
+
+    raw = [
+        _heading("Cover", "1.", 1),
+        RawParagraph(shape=ShapeBlock(name="Text Box 1", text="Insert cover amount here.")),
+    ]
+    parsed = ParsedDocument(
+        metadata=DocumentMetadata(
+            document_type=DocumentType.SPECIAL_CONDITIONS,
+            source_filename="sc.docx",
+            content_sha256="cafef00d",
+        ),
+        root_nodes=HierarchyBuilder().build(iter(raw)),
+    )
+    parsed.assign_node_ids(prefix=DocumentType.SPECIAL_CONDITIONS.value)
+
+    store = TemplateStore()
+    store.library.upsert(parsed)
+
+    directory = Path(tmp_path) if tmp_path else Path(tempfile.mkdtemp())
+    json_path = directory / "templates.json"
+    txt_path = directory / "preview.txt"
+    store.save(str(json_path))
+
+    export_txt.main(["--in", str(json_path), "--out", str(txt_path)])
+    rendered = txt_path.read_text(encoding="utf-8")
+    assert "[SHAPE INSTRUCTION: Text Box 1]" in rendered
+    assert "Insert cover amount here." in rendered
+    assert "1. Cover" in rendered
 
 
 def _run_all():

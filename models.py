@@ -80,8 +80,26 @@ class TableBlock(BaseModel):
     rows: List[List[str]] = Field(default_factory=list)
 
 
+class ShapeBlock(BaseModel):
+    """Wrapped text extracted from a floating shape / text box.
+
+    In these templates, text boxes and auto-shapes carry the drafting
+    instructions that describe what must be written into the section they sit
+    in.  They live in Word's separate ``Shapes`` collection (not in the normal
+    paragraph flow), so they are captured here and attached to the node whose
+    paragraph the shape is anchored to.  This text is a critical input to the
+    downstream LLM drafting calls.
+    """
+
+    kind: Literal["shape"] = "shape"
+    name: str = Field(default="", description="Word shape name, e.g. 'Text Box 3'.")
+    text: str = Field(description="The wrapped text contained in the shape.")
+
+
 # Discriminated union so JSON round-trips back to the correct block type.
-ContentBlock = Annotated[Union[ParagraphBlock, TableBlock], Field(discriminator="kind")]
+ContentBlock = Annotated[
+    Union[ParagraphBlock, TableBlock, ShapeBlock], Field(discriminator="kind")
+]
 
 
 class DocumentNode(BaseModel):
@@ -117,6 +135,10 @@ class DocumentNode(BaseModel):
     def add_table(self, rows: List[List[str]]) -> None:
         """Attach a table to this node."""
         self.content.append(TableBlock(rows=rows))
+
+    def add_shape(self, text: str, name: str = "") -> None:
+        """Attach wrapped shape text (a drafting instruction) to this node."""
+        self.content.append(ShapeBlock(name=name, text=text))
 
 
 class DocumentMetadata(BaseModel):
