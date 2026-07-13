@@ -1,84 +1,76 @@
-"""Adapters between parsed Word templates and the SC mapping pipeline.
+"""Adapters bridging parsed Word documents into the Special Conditions pipeline.
 
-These helpers bridge the output of the DOCX parser (``ParsedDocument`` from
-``models.py``) into the text format consumed by ``StructuredTextParser`` and
-build readable plain text for prompt fields.
+Two renderings of a :class:`~models.ParsedDocument` are provided, sharing one
+node-walking core so the logic lives in a single place:
+
+* :func:`parsed_document_to_sc_input` - the tagged, numbered text consumed by
+  :class:`~special_conditions.parser.StructuredTextParser`; tables become
+  ``[text]`` lines so they survive the round-trip.
+* :func:`render_node_text` / :func:`parsed_document_to_plain_text` - readable
+  plain text used for the Term Sheet and for General Conditions article bodies.
 """
 
 from __future__ import annotations
 
 from typing import List
 
-from models import ParsedDocument
+from models import DocumentNode, ParsedDocument
 
 
-def parsed_document_to_sc_input(document: ParsedDocument) -> str:
-    """Convert a parsed Special Conditions document into structured SC input text.
+def _paragraph_lines(text: str) -> List[str]:
+    return [line.strip() for line in (text or "").splitlines() if line.strip()]
 
-    Output format is compatible with ``special_conditions.parser.StructuredTextParser``:
-    numbered headers, standalone GC reference lines, and ``[text]``/``[shape]``
-    markers. Shape content is preserved on the same line as ``[shape]``.
+
+def _shape_line(text: str) -> str:
+    cleaned = (text or "").strip()
+    return f"[shape] {cleaned}" if cleaned else "[shape]"
+
+
+def _block_lines(block, *, table_as_tag: bool) -> List[str]:
+    """Render one content block to text lines.
+
+    ``table_as_tag`` prefixes table rows with ``[text]`` so the structured parser
+    keeps them as content (used for parser input, not for human-readable text).
     """
+    if block.kind == "paragraph":
+        return _paragraph_lines(block.text)
+    if block.kind == "shape":
+        return [_shape_line(block.text)]
+    if block.kind == "table":
+        rows = [" | ".join((cell or "").strip() for cell in row).strip() for row in block.rows]
+        rows = [row for row in rows if row]
+        return [f"[text] {row}" for row in rows] if table_as_tag else rows
+    return []
+
+
+def _node_lines(node: DocumentNode, *, table_as_tag: bool) -> List[str]:
     lines: List[str] = []
+    heading = f"{node.list_string} {node.heading_text}".strip()
+    if heading:
+        lines.append(heading)
+    for block in node.content:
+        lines.extend(_block_lines(block, table_as_tag=table_as_tag))
+    for child in node.children:
+        lines.extend(_node_lines(child, table_as_tag=table_as_tag))
+    return lines
 
-    def walk(node) -> None:
-        heading = f"{node.list_string} {node.heading_text}".strip()
-        if heading:
-            lines.append(heading)
 
-        for block in node.content:
-            if block.kind == "paragraph":
-                text = (block.text or "").strip()
-                if text:
-                    for part in text.splitlines():
-                        lines.append(part.strip())
-            elif block.kind == "shape":
-                shape_text = (block.text or "").strip()
-                lines.append(f"[shape] {shape_text}" if shape_text else "[shape]")
-            elif block.kind == "table":
-                for row in block.rows:
-                    row_text = " | ".join((cell or "").strip() for cell in row).strip()
-                    if row_text:
-                        lines.append(f"[text] {row_text}")
-
-        if node.children:
-            lines.append("")
-        for child in node.children:
-            walk(child)
-
-    for root in document.root_nodes:
-        walk(root)
-        lines.append("")
-
-    return "\n".join(lines).strip() + "\n"
+def render_node_text(node: DocumentNode) -> str:
+    """Readable plain text for a single node subtree (heading + content + children)."""
+    return "\n".join(_node_lines(node, table_as_tag=False)).strip()
 
 
 def parsed_document_to_plain_text(document: ParsedDocument) -> str:
-    """Flatten a parsed document into readable plain text."""
-    lines: List[str] = []
+    """Flatten a whole parsed document into readable plain text."""
+    parts = [render_node_text(root) for root in document.root_nodes]
+    return "\n\n".join(part for part in parts if part).strip()
 
-    def walk(node) -> None:
-        heading = f"{node.list_string} {node.heading_text}".strip()
-        if heading:
-            lines.append(heading)
 
-        for block in node.content:
-            if block.kind == "paragraph":
-                text = (block.text or "").strip()
-                if text:
-                    lines.extend(text.splitlines())
-            elif block.kind == "shape":
-                shape_text = (block.text or "").strip()
-                lines.append(f"[shape] {shape_text}" if shape_text else "[shape]")
-            elif block.kind == "table":
-                for row in block.rows:
-                    lines.append(" | ".join(row))
-
-        for child in node.children:
-            walk(child)
-
+def parsed_document_to_sc_input(document: ParsedDocument) -> str:
+    """Convert a parsed SC document into the tagged text the parser consumes."""
+    sections: List[str] = []
     for root in document.root_nodes:
-        walk(root)
-        lines.append("")
-
-    return "\n".join(lines).strip()
+        section = "\n".join(_node_lines(root, table_as_tag=True)).strip()
+        if section:
+            sections.append(section)
+    return "\n\n".join(sections).strip() + "\n"

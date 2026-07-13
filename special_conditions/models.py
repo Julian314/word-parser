@@ -82,5 +82,39 @@ class PromptPayload(BaseModel):
     mappings: List[ConditionMapping] = Field(default_factory=list)
 
 
+class GeneralConditionArticle(BaseModel):
+    """A General Conditions article resolved from the GC template.
+
+    Carries the real article text (including sub-clauses) so it can be handed to
+    the LLM as the governing article, not just a bare number.
+    """
+
+    article: str = Field(description="Normalized GC article number, e.g. '2.1'.")
+    title: str = Field(default="", description="GC article heading text.")
+    text: str = Field(default="", description="Full GC article text, including sub-clauses.")
+    found: bool = Field(
+        default=True, description="False if the article was not found in the GC template."
+    )
+
+
+class DraftingJob(BaseModel):
+    """One LLM drafting unit: a GC article plus the SC sections referencing it.
+
+    This is the GC-centric inversion of :class:`ConditionMapping`: everything the
+    LLM needs to draft the Special Conditions text for one General Conditions
+    article (the Term Sheet is shared and lives on :class:`DraftingPayload`).
+    """
+
+    general_condition: GeneralConditionArticle
+    related_special_conditions: List[ConditionMapping] = Field(default_factory=list)
+
+
+class DraftingPayload(BaseModel):
+    """The full deliverable: the shared Term Sheet plus one job per GC article."""
+
+    term_sheet: str = Field(default="", description="Product Term Sheet text.")
+    jobs: List[DraftingJob] = Field(default_factory=list)
+
+
 # Resolve the forward reference used in ``ParsedSection.children``.
 ParsedSection.model_rebuild()
