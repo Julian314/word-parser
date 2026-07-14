@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 # Top-level template models (parsed Word documents).
 from models import DocumentNode, ParsedDocument
@@ -66,6 +66,20 @@ def build_gc_outline(document: ParsedDocument) -> GcOutline:
         seen.add(article)
         entries.append(GcOutlineEntry(article=article, heading=node.heading_text))
     return GcOutline(entries=entries)
+
+
+def restrict_outline(outline: GcOutline, articles: Iterable[str]) -> GcOutline:
+    """Keep only outline entries whose article has Special Conditions coverage.
+
+    ``articles`` is the set of GC article numbers that a Special Conditions
+    template section actually references (i.e. the articles Pass 2 could draft).
+    Restricting the Pass 1 outline to these prevents the selector from choosing
+    GC articles for which no SC template article exists in the first place.
+    """
+    allowed = {normalize_article(article) for article in articles}
+    return GcOutline(
+        entries=[entry for entry in outline.entries if entry.article in allowed]
+    )
 
 
 class GeneralConditionsIndex:

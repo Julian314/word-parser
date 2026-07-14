@@ -28,8 +28,10 @@ from .drafting import (
     build_drafting_jobs,
     build_gc_outline,
     normalize_article,
+    restrict_outline,
 )
 from .llm import (
+    CachingLLMClient,
     CompletionFn,
     FunctionLLMClient,
     LLMClient,
@@ -73,6 +75,7 @@ __all__ = [
     "ArticleSelection",
     "ArticleSelectionRun",
     "ArticleSelector",
+    "CachingLLMClient",
     "ChatMessage",
     "ChatRole",
     "ClauseDrafter",
@@ -111,6 +114,7 @@ __all__ = [
     "build_selection_messages",
     "normalize_article",
     "parse_selection",
+    "restrict_outline",
     "parsed_document_to_plain_text",
     "parsed_document_to_sc_input",
     "render_node_text",

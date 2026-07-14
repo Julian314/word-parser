@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 from concurrent.futures import Executor, Future
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -28,6 +29,7 @@ from special_conditions import (  # noqa: E402
     ChatMessage,
     ChatRole,
     ClauseDrafter,
+    CachingLLMClient,
     DraftingJob,
     FunctionLLMClient,
     GcOutline,
@@ -42,8 +44,8 @@ from special_conditions import (  # noqa: E402
     build_drafting_messages,
     build_selection_messages,
     normalize_article,
+    restrict_outline,
 )
-
 # ---------------------------------------------------------------------------
 # Test doubles.
 # ---------------------------------------------------------------------------
@@ -448,6 +450,151 @@ def test_two_pass_workflow_selects_then_drafts():
     assert len(result.vote.runs) == 3
     assert all(run.prompt for run in result.vote.runs)
     assert result.model_dump_json()
+
+
+# ---------------------------------------------------------------------------
+# Pass 1 outline restriction (only offer SC-covered GC articles).
+# ---------------------------------------------------------------------------
+
+
+def test_restrict_outline_keeps_only_covered_articles():
+    outline = _outline("2.1", "3", "3.1", "6.3")
+    restricted = restrict_outline(outline, ["2.1", "3"])
+
+    assert [entry.article for entry in restricted.entries] == ["2.1", "3"]
+
+
+def test_restrict_outline_normalizes_article_forms():
+    outline = _outline("2.1", "3")
+    restricted = restrict_outline(outline, ["Article 2.1", "3."])
+
+    assert {entry.article for entry in restricted.entries} == {"2.1", "3"}
+
+
+class _RecordingClient(LLMClient):
+    """Routing client that records the GC outline seen by Pass 1 selection."""
+
+    def __init__(self) -> None:
+        self.selection_outlines = []
+
+    def complete(self, messages, config):
+        joined = "\n".join(message.content for message in messages)
+        if "Select which General Conditions" in joined:
+            self.selection_outlines.append(joined)
+            return LLMResponse(
+                text='{"selected_articles": ["2.1", "3"], "rationale_by_article": {}}',
+                model=config.model,
+            )
+        if "Draft the Special Conditions article" in joined:
+            return LLMResponse(text="DRAFTED CLAUSE\n{Quota Share: 50%}", model=config.model)
+        raise AssertionError("unexpected prompt routed to the client")
+
+
+def test_workflow_offers_only_sc_covered_articles_to_selection():
+    # GC defines 2.1, 3 and 3.1; the SC template only references 2.1, 3 and 6.3.
+    # Pass 1 must therefore see 2.1 and 3, but never the uncovered GC sub-article
+    # 3.1 (nor 6.3, which has no GC article at all).
+    client = _RecordingClient()
+    workflow = TreatyDraftingWorkflow(client, runs=1, threshold=1)
+    result = workflow.run(_gc_document(), _sc_document(), TERM_SHEET)
+
+    assert client.selection_outlines, "selection prompt was never issued"
+    prompt = client.selection_outlines[0]
+    # Isolate the rendered GC OUTLINE block (the JSON contract below also mentions
+    # article numbers as examples, so scope the assertions to the outline itself).
+    outline_block = prompt.split("GC OUTLINE:", 1)[1].split("TERM SHEET:", 1)[0]
+    outline_articles = {
+        line.split()[0] for line in outline_block.splitlines() if line.strip()
+    }
+    assert outline_articles == {"2.1", "3"}
+    assert result.vote.selected_articles == ["2.1", "3"]
+
+
+# ---------------------------------------------------------------------------
+# LLM response caching.
+# ---------------------------------------------------------------------------
+
+
+class _CountingClient(LLMClient):
+    """Counts calls and returns a fresh, distinguishable response each time."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def complete(self, messages, config):
+        self.calls += 1
+        return LLMResponse(text=f"response-{self.calls}", model=config.model)
+
+
+def test_caching_client_memoizes_deterministic_calls():
+    inner = _CountingClient()
+    client = CachingLLMClient(inner)
+    messages = [ChatMessage(role=ChatRole.USER, content="draft it")]
+    config = LLMConfig(model="m", temperature=0.0)
+
+    first = client.complete(messages, config)
+    second = client.complete(messages, config)
+
+    assert inner.calls == 1  # second call served from cache
+    assert first.text == second.text == "response-1"
+
+
+def test_caching_client_bypasses_sampled_calls_by_default():
+    inner = _CountingClient()
+    client = CachingLLMClient(inner)
+    messages = [ChatMessage(role=ChatRole.USER, content="select")]
+    config = LLMConfig(model="m", temperature=0.3)
+
+    first = client.complete(messages, config)
+    second = client.complete(messages, config)
+
+    assert inner.calls == 2  # sampled calls stay independent (self-consistency)
+    assert first.text == "response-1"
+    assert second.text == "response-2"
+
+
+def test_caching_client_can_opt_into_caching_sampled_calls():
+    inner = _CountingClient()
+    client = CachingLLMClient(inner, cache_sampled=True)
+    messages = [ChatMessage(role=ChatRole.USER, content="select")]
+    config = LLMConfig(model="m", temperature=0.3)
+
+    client.complete(messages, config)
+    client.complete(messages, config)
+
+    assert inner.calls == 1
+
+
+def test_caching_client_differentiates_by_prompt_and_config():
+    inner = _CountingClient()
+    client = CachingLLMClient(inner)
+    config = LLMConfig(model="m", temperature=0.0)
+
+    client.complete([ChatMessage(role=ChatRole.USER, content="a")], config)
+    client.complete([ChatMessage(role=ChatRole.USER, content="b")], config)
+    client.complete(
+        [ChatMessage(role=ChatRole.USER, content="a")],
+        LLMConfig(model="m", temperature=0.0, max_tokens=99),
+    )
+
+    assert inner.calls == 3  # different content/config -> distinct cache keys
+
+
+def test_caching_client_persists_across_instances_via_disk():
+    messages = [ChatMessage(role=ChatRole.USER, content="draft it")]
+    config = LLMConfig(model="m", temperature=0.0)
+    with tempfile.TemporaryDirectory() as cache_dir:
+        first_inner = _CountingClient()
+        CachingLLMClient(first_inner, cache_dir=cache_dir).complete(messages, config)
+        assert first_inner.calls == 1
+
+        # A brand-new client (cold in-memory cache) must reuse the disk entry.
+        second_inner = _CountingClient()
+        response = CachingLLMClient(second_inner, cache_dir=cache_dir).complete(
+            messages, config
+        )
+        assert second_inner.calls == 0
+        assert response.text == "response-1"
 
 
 def _run_all():

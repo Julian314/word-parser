@@ -25,6 +25,7 @@ from .drafting import (
     build_drafting_jobs,
     build_gc_outline,
     normalize_article,
+    restrict_outline,
 )
 from .llm import LLMClient
 from .mapper import ConditionMapper
@@ -79,16 +80,27 @@ class TreatyDraftingWorkflow:
         gc_index = GeneralConditionsIndex(general_conditions)
         outline = build_gc_outline(general_conditions)
 
-        # Pass 1: self-consistent article selection.
-        vote = self._selector.select(outline, term_sheet)
-
         # Resolve GC-centric jobs from the SC template mappings, keyed by article.
+        # Built before Pass 1 so selection can be restricted to GC articles that
+        # actually have a Special Conditions template article to draft from.
         jobs = build_drafting_jobs(
             gc_index, special_conditions, self._sc_parser, self._mapper
         )
         jobs_by_article = {
             normalize_article(job.general_condition.article): job for job in jobs
         }
+
+        # Restrict the Pass 1 outline to GC articles with SC template coverage so
+        # the selector never picks an article that has no SC template article.
+        covered_outline = restrict_outline(outline, jobs_by_article.keys())
+        logger.info(
+            "Restricted Pass 1 outline to %d of %d GC article(s) with SC coverage.",
+            len(covered_outline.entries),
+            len(outline.entries),
+        )
+
+        # Pass 1: self-consistent article selection over the covered outline only.
+        vote = self._selector.select(covered_outline, term_sheet)
 
         # Pass 2: draft each voted article.
         drafts: List[DraftingResult] = []

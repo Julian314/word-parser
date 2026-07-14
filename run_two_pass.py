@@ -37,6 +37,7 @@ from openai import OpenAI
 from extractor import DocxTemplateParser
 from models import DocumentType, ParsedDocument
 from special_conditions import (
+    CachingLLMClient,
     FunctionLLMClient,
     LLMConfig,
     LLMResponse,
@@ -76,6 +77,21 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--drafting-max-tokens", type=int, default=2200)
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--threshold", type=int, default=2)
+    parser.add_argument(
+        "--cache-dir",
+        default=os.getenv("LLM_CACHE_DIR", ".llm_cache"),
+        help="Directory for the on-disk LLM response cache (default: .llm_cache).",
+    )
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="Disable LLM response caching.",
+    )
+    parser.add_argument(
+        "--cache-sampled",
+        action="store_true",
+        help="Also cache sampled (temperature > 0) selection calls.",
+    )
     return parser.parse_args(argv)
 
 
@@ -159,8 +175,20 @@ def main(argv=None) -> int:
     drafts_dir.mkdir(parents=True, exist_ok=True)
 
     logger.info("Running two-pass LLM workflow...")
+    client = _build_openai_client(args.model)
+    if not args.no_cache:
+        client = CachingLLMClient(
+            client,
+            cache_dir=args.cache_dir,
+            cache_sampled=args.cache_sampled,
+        )
+        logger.info(
+            "LLM response caching enabled (dir=%s, cache_sampled=%s).",
+            args.cache_dir,
+            args.cache_sampled,
+        )
     workflow = TreatyDraftingWorkflow(
-        _build_openai_client(args.model),
+        client,
         selection_config=LLMConfig(
             model=args.model,
             temperature=args.selection_temperature,
