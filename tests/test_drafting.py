@@ -24,7 +24,6 @@ from special_conditions.drafting import (  # noqa: E402
 )
 from special_conditions.llm_prompts import build_drafting_messages  # noqa: E402
 
-
 def _para(text: str) -> ParagraphBlock:
     return ParagraphBlock(text=text, formatting=Formatting())
 
@@ -152,6 +151,90 @@ def test_drafting_prompt_from_job_has_all_three_inputs():
     # An unresolved GC article is surfaced on the job so Pass 2 can skip it.
     job_63 = next(job for job in jobs if job.general_condition.article == "6.3")
     assert job_63.general_condition.found is False
+
+
+def _chaptered_gc_document() -> ParsedDocument:
+    """A GC chapter '8' with three subheaders 8.1/8.2/8.3."""
+    sub1 = DocumentNode(depth=2, list_string="8.1", heading_text="Notice", content=[_para("Give notice.")])
+    sub2 = DocumentNode(depth=2, list_string="8.2", heading_text="Proof", content=[_para("Provide proof.")])
+    sub3 = DocumentNode(depth=2, list_string="8.3", heading_text="Payment", content=[_para("Pay claims.")])
+    chapter = DocumentNode(
+        depth=1,
+        list_string="8",
+        heading_text="Claims",
+        content=[_para("Claims handling applies as follows.")],
+        children=[sub1, sub2, sub3],
+    )
+    return ParsedDocument(
+        metadata=DocumentMetadata(
+            document_type=DocumentType.GENERAL_CONDITIONS,
+            source_filename="gc.docx",
+            content_sha256="c3",
+        ),
+        root_nodes=[chapter],
+    )
+
+
+def _chaptered_sc_document() -> ParsedDocument:
+    """SC sections that reference two *sub*-articles of the same chapter (8.2, 8.3)."""
+    proof = DocumentNode(
+        depth=1,
+        list_string="1",
+        heading_text="Proof of Claim",
+        content=[
+            _para("(Article 8.2 General Conditions)"),
+            ShapeBlock(name="Text Box 1", text="Insert required proof documents."),
+        ],
+    )
+    payment = DocumentNode(
+        depth=1,
+        list_string="2",
+        heading_text="Claim Payment",
+        content=[
+            _para("(Article 8.3 General Conditions)"),
+            ShapeBlock(name="Text Box 2", text="Insert payment terms."),
+        ],
+    )
+    return ParsedDocument(
+        metadata=DocumentMetadata(
+            document_type=DocumentType.SPECIAL_CONDITIONS,
+            source_filename="sc.docx",
+            content_sha256="d4",
+        ),
+        root_nodes=[proof, payment],
+    )
+
+
+def test_chapter_grouping_produces_one_job_per_chapter():
+    gc_index = GeneralConditionsIndex(_chaptered_gc_document())
+
+    # Sub-articles 8.2 and 8.3 both resolve to their chapter '8'.
+    assert gc_index.chapter_of("8.2") == "8"
+    assert gc_index.chapter_of("8.3") == "8"
+
+    jobs = build_drafting_jobs(gc_index, _chaptered_sc_document())
+
+    # Two SC sections referencing two sub-articles of chapter 8 -> ONE job.
+    assert [job.general_condition.article for job in jobs] == ["8"]
+    job = jobs[0]
+
+    # The job carries the WHOLE chapter: heading plus every subheader/subclause.
+    text = job.general_condition.text
+    for fragment in ["Claims", "8.1 Notice", "8.2 Proof", "8.3 Payment", "Pay claims."]:
+        assert fragment in text
+
+    # Both SC sections for the chapter are bundled into the single job.
+    assert [m.special_condition_ref for m in job.related_special_conditions] == ["1", "2"]
+
+
+def test_resolve_chapter_returns_whole_chapter_for_a_subarticle():
+    gc_index = GeneralConditionsIndex(_chaptered_gc_document())
+    chapter = gc_index.resolve_chapter(gc_index.chapter_of("8.2"))
+
+    assert chapter.article == "8"
+    assert chapter.title == "Claims"
+    # Full chapter text, not just the 8.2 subtree.
+    assert "8.1 Notice" in chapter.text and "8.3 Payment" in chapter.text
 
 
 def _run_all():

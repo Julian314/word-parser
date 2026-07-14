@@ -322,6 +322,9 @@ def test_drafting_prompt_preserves_output_format_and_inputs():
     # The output-format brace token is literal guidance and must survive intact.
     assert "{EXACT TERM SHEET WORDING}" in user
     assert "append exact supporting wording in single curly braces" in user
+    # Crucial: the prompt must document the double-curly convention for the
+    # wrapped shape drafting instructions in the SC template articles.
+    assert "double curly braces {{...}}" in user
     assert "{gc_article_text}" not in user
 
 
@@ -450,6 +453,95 @@ def test_two_pass_workflow_selects_then_drafts():
     assert len(result.vote.runs) == 3
     assert all(run.prompt for run in result.vote.runs)
     assert result.model_dump_json()
+
+
+def _chaptered_gc_document() -> ParsedDocument:
+    """GC chapter '8' (Claims) with subheaders 8.1/8.2/8.3."""
+    subs = [
+        DocumentNode(depth=2, list_string="8.1", heading_text="Notice", content=[_para("Give notice.")]),
+        DocumentNode(depth=2, list_string="8.2", heading_text="Proof", content=[_para("Provide proof.")]),
+        DocumentNode(depth=2, list_string="8.3", heading_text="Payment", content=[_para("Pay claims.")]),
+    ]
+    chapter = DocumentNode(
+        depth=1,
+        list_string="8",
+        heading_text="Claims",
+        content=[_para("Claims handling applies.")],
+        children=subs,
+    )
+    return ParsedDocument(
+        metadata=DocumentMetadata(
+            document_type=DocumentType.GENERAL_CONDITIONS,
+            source_filename="gc.docx",
+            content_sha256="c3",
+        ),
+        root_nodes=[chapter],
+    )
+
+
+def _chaptered_sc_document() -> ParsedDocument:
+    """SC sections referencing two sub-articles (8.2, 8.3) of the same chapter."""
+    proof = DocumentNode(
+        depth=1,
+        list_string="1",
+        heading_text="Proof of Claim",
+        content=[_para("(Article 8.2 General Conditions)"), ShapeBlock(text="Insert proof docs.")],
+    )
+    payment = DocumentNode(
+        depth=1,
+        list_string="2",
+        heading_text="Claim Payment",
+        content=[_para("(Article 8.3 General Conditions)"), ShapeBlock(text="Insert payment terms.")],
+    )
+    return ParsedDocument(
+        metadata=DocumentMetadata(
+            document_type=DocumentType.SPECIAL_CONDITIONS,
+            source_filename="sc.docx",
+            content_sha256="d4",
+        ),
+        root_nodes=[proof, payment],
+    )
+
+
+class _ChapterRoutingClient(LLMClient):
+    """Selects sub-article 8.2 and records the drafting prompt it receives."""
+
+    def __init__(self) -> None:
+        self.drafting_prompts = []
+
+    def complete(self, messages, config):
+        joined = "\n".join(message.content for message in messages)
+        if "Select which General Conditions" in joined:
+            # Select only ONE sub-article of chapter 8.
+            return LLMResponse(
+                text='{"selected_articles": ["8.2"], "rationale_by_article": {}}',
+                model=config.model,
+            )
+        if "Draft the Special Conditions article" in joined:
+            self.drafting_prompts.append(joined)
+            return LLMResponse(text="DRAFTED CHAPTER 8", model=config.model)
+        raise AssertionError("unexpected prompt routed to the client")
+
+
+def test_workflow_drafts_whole_chapter_once_from_a_selected_subarticle():
+    # Selecting sub-article 8.2 must draft the WHOLE chapter 8 exactly once, with
+    # every subheader and both SC sections (8.2 and 8.3) in the single prompt.
+    client = _ChapterRoutingClient()
+    workflow = TreatyDraftingWorkflow(client, runs=1, threshold=1)
+    result = workflow.run(_chaptered_gc_document(), _chaptered_sc_document(), TERM_SHEET)
+
+    # Exactly one draft, keyed by the chapter number.
+    assert [draft.article for draft in result.drafts] == ["8"]
+
+    prompt = client.drafting_prompts[0]
+    # Whole chapter (heading + all subheaders + body) is present.
+    for fragment in ["8 Claims", "8.1 Notice", "8.2 Proof", "8.3 Payment", "Pay claims."]:
+        assert fragment in prompt
+    # Both corresponding SC template sections are bundled in.
+    assert "--- SC 1 Proof of Claim ---" in prompt
+    assert "--- SC 2 Claim Payment ---" in prompt
+    assert "{{Insert proof docs.}}" in prompt
+    assert "{{Insert payment terms.}}" in prompt
 
 
 # ---------------------------------------------------------------------------

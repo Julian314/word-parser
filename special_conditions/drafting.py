@@ -1,15 +1,18 @@
 """General Conditions resolution and GC-centric drafting-job assembly.
 
 Turns the SC-centric mappings (from :class:`ConditionMapper`) into the GC-centric
-bundles Pass 2 needs: for each referenced General Conditions article, collect the
-real GC article text plus every Special Conditions section that references it.
+bundles Pass 2 needs.  The unit of drafting is a **chapter**: a top-level General
+Conditions article.  For each chapter the job carries the whole chapter (its
+heading plus every subheader/subclause) together with every Special Conditions
+section that maps to any article inside it, so Pass 2 drafts exactly one article
+per chapter.
 
     ParsedDocument(GC) ---> GeneralConditionsIndex ----+
                                                        |
     ParsedDocument(SC) -> parser -> ConditionMapper ---+-> DraftingJobBuilder
                                                                 |
                                                                 v
-                                                         List[DraftingJob]
+                                                 List[DraftingJob]  (one per chapter)
 
 :func:`build_drafting_jobs` wires these stages into a single call.
 """
@@ -18,7 +21,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 # Top-level template models (parsed Word documents).
 from models import DocumentNode, ParsedDocument
@@ -48,6 +51,13 @@ def normalize_article(article: str) -> str:
 def _article_sort_key(article: str) -> Tuple[int, ...]:
     """Natural sort key so '2.1' < '3' < '6.3' rather than lexicographic order."""
     return tuple(int(part) for part in normalize_article(article).split(".") if part.isdigit())
+
+
+def _iter_subtree(node: DocumentNode) -> Iterator[DocumentNode]:
+    """Yield ``node`` and all of its descendants, depth-first."""
+    yield node
+    for child in node.children:
+        yield from _iter_subtree(child)
 
 
 def build_gc_outline(document: ParsedDocument) -> GcOutline:
@@ -83,15 +93,30 @@ def restrict_outline(outline: GcOutline, articles: Iterable[str]) -> GcOutline:
 
 
 class GeneralConditionsIndex:
-    """Fast lookup from a GC article number to its resolved template text."""
+    """Fast lookup from a GC article number to its resolved template text.
+
+    Alongside the per-article lookup, the index records the **chapter** (the
+    top-level article) every article belongs to, so drafting can pull a whole
+    chapter - its heading plus all subheaders - as a single unit.
+    """
 
     def __init__(self, document: ParsedDocument) -> None:
         self._by_article: Dict[str, DocumentNode] = {}
-        for node in document.iter_nodes():
-            key = normalize_article(node.list_string)
-            # Keep the first (outermost) node for a given number.
-            if key and key not in self._by_article:
-                self._by_article[key] = node
+        self._chapter_of: Dict[str, str] = {}
+        self._chapter_nodes: Dict[str, DocumentNode] = {}
+        for root in document.root_nodes:
+            chapter = normalize_article(root.list_string)
+            if chapter and chapter not in self._chapter_nodes:
+                self._chapter_nodes[chapter] = root
+            for node in _iter_subtree(root):
+                key = normalize_article(node.list_string)
+                if not key:
+                    continue
+                # Keep the first (outermost) node for a given number.
+                if key not in self._by_article:
+                    self._by_article[key] = node
+                # Every article maps to its top-level chapter (itself if it has none).
+                self._chapter_of.setdefault(key, chapter or key)
 
     def resolve(self, article: str) -> GeneralConditionArticle:
         key = normalize_article(article)
@@ -106,9 +131,31 @@ class GeneralConditionsIndex:
             found=True,
         )
 
+    def chapter_of(self, article: str) -> str:
+        """Return the top-level chapter number the given article belongs to."""
+        key = normalize_article(article)
+        return self._chapter_of.get(key, key)
+
+    def resolve_chapter(self, chapter: str) -> GeneralConditionArticle:
+        """Resolve a whole chapter: the top-level article incl. all subheaders.
+
+        Falls back to :meth:`resolve` when ``chapter`` is not a known top-level
+        article (e.g. an SC template references an article absent from the GC).
+        """
+        key = normalize_article(chapter)
+        node = self._chapter_nodes.get(key)
+        if node is None:
+            return self.resolve(chapter)
+        return GeneralConditionArticle(
+            article=key,
+            title=node.heading_text,
+            text=render_node_text(node),
+            found=True,
+        )
+
 
 class DraftingJobBuilder:
-    """Inverts SC-centric mappings into GC-centric drafting jobs."""
+    """Groups SC-centric mappings into one GC-centric drafting job per chapter."""
 
     def __init__(self, gc_index: GeneralConditionsIndex) -> None:
         self._gc_index = gc_index
@@ -116,21 +163,52 @@ class DraftingJobBuilder:
     def build(self, mappings: List[ConditionMapping]) -> List[DraftingJob]:
         grouped: Dict[str, List[ConditionMapping]] = {}
         for mapping in mappings:
-            for article in mapping.general_condition_articles:
-                bucket = grouped.setdefault(normalize_article(article), [])
+            # Attach the mapping to the chapter of every GC article it references.
+            for chapter in self._mapping_chapters(mapping):
+                bucket = grouped.setdefault(chapter, [])
                 if mapping not in bucket:
                     bucket.append(mapping)
 
         jobs = [
             DraftingJob(
-                general_condition=self._gc_index.resolve(article),
-                related_special_conditions=grouped[article],
+                general_condition=self._gc_index.resolve_chapter(chapter),
+                related_special_conditions=grouped[chapter],
             )
-            for article in sorted(grouped, key=_article_sort_key)
+            for chapter in sorted(grouped, key=_article_sort_key)
         ]
         if not jobs:
             logger.warning("No GC<->SC drafting jobs were produced.")
         return jobs
+
+    def _mapping_chapters(self, mapping: ConditionMapping) -> List[str]:
+        """The distinct chapters referenced by a mapping, in first-seen order."""
+        chapters = (self._gc_index.chapter_of(a) for a in mapping.general_condition_articles)
+        return list(dict.fromkeys(chapters))
+
+
+def parse_condition_mappings(
+    special_conditions: ParsedDocument,
+    sc_parser: Optional[SpecialConditionsParser] = None,
+    mapper: Optional[ConditionMapper] = None,
+) -> List[ConditionMapping]:
+    """Parse the SC template into flat GC<->SC :class:`ConditionMapping` records.
+
+    Injectable stages keep the pipeline open for new SC input formats: only a
+    different :class:`SpecialConditionsParser` is needed.
+    """
+    sc_parser = sc_parser or StructuredTextParser()
+    mapper = mapper or ConditionMapper()
+    sc_sections = sc_parser.parse(parsed_document_to_sc_input(special_conditions))
+    return mapper.map(sc_sections)
+
+
+def sc_covered_articles(mappings: Iterable[ConditionMapping]) -> Set[str]:
+    """The set of GC article numbers referenced by any SC template section."""
+    return {
+        normalize_article(article)
+        for mapping in mappings
+        for article in mapping.general_condition_articles
+    }
 
 
 def build_drafting_jobs(
@@ -139,15 +217,15 @@ def build_drafting_jobs(
     sc_parser: Optional[SpecialConditionsParser] = None,
     mapper: Optional[ConditionMapper] = None,
 ) -> List[DraftingJob]:
-    """Parse the SC template and assemble one GC-centric :class:`DraftingJob` per article.
+    """Parse the SC template and assemble one :class:`DraftingJob` per chapter.
 
-    Every stage is injectable, so supporting a new SC input format only requires
-    passing a different :class:`SpecialConditionsParser`; the rest is unchanged.
+    A chapter is a top-level GC article; each job carries the whole chapter
+    (heading plus all subheaders) and every SC template section that maps to any
+    article inside it, so Pass 2 drafts one article per chapter.
     """
-    sc_parser = sc_parser or StructuredTextParser()
-    mapper = mapper or ConditionMapper()
-    sc_sections = sc_parser.parse(parsed_document_to_sc_input(special_conditions))
-    mappings = mapper.map(sc_sections)
+    mappings = parse_condition_mappings(special_conditions, sc_parser, mapper)
     jobs = DraftingJobBuilder(gc_index).build(mappings)
-    logger.info("Built %d drafting job(s) from %d SC mapping(s).", len(jobs), len(mappings))
+    logger.info(
+        "Built %d chapter drafting job(s) from %d SC mapping(s).", len(jobs), len(mappings)
+    )
     return jobs

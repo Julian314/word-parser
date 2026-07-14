@@ -77,8 +77,9 @@ Rules:
 2. Use exact GC sub-article numbers and sub-headings.
 3. Include only sub-articles explicitly addressed in the Term Sheet.
 4. Use formal, precise life reinsurance treaty language.
-5. For each subsection using Term Sheet content, append exact supporting wording in single curly braces.
-6. Output only article text, with no commentary.
+5. In the Special Conditions template articles, every drafting instruction taken from a template shape is wrapped in double curly braces {{...}}. Treat each {{...}} as an instruction you must carry out using the Term Sheet - fulfil it in your wording, never copy the {{...}} text verbatim.
+6. For each subsection using Term Sheet content, append exact supporting wording in single curly braces {...}.
+7. Output only article text, with no commentary.
 
 Output format:
 [ARTICLE NUMBER]. [EXACT ARTICLE HEADING]

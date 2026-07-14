@@ -28,7 +28,9 @@ from .drafting import (
     build_drafting_jobs,
     build_gc_outline,
     normalize_article,
+    parse_condition_mappings,
     restrict_outline,
+    sc_covered_articles,
 )
 from .llm import (
     CachingLLMClient,
@@ -113,8 +115,10 @@ __all__ = [
     "build_gc_outline",
     "build_selection_messages",
     "normalize_article",
+    "parse_condition_mappings",
     "parse_selection",
     "restrict_outline",
+    "sc_covered_articles",
     "parsed_document_to_plain_text",
     "parsed_document_to_sc_input",
     "render_node_text",
