@@ -16,6 +16,8 @@ from typing import List
 
 from models import DocumentNode, ParsedDocument
 
+from .parser import SHAPE_LINE_SEPARATOR
+
 
 def _paragraph_lines(text: str) -> List[str]:
     return [line.strip() for line in (text or "").splitlines() if line.strip()]
@@ -24,6 +26,22 @@ def _paragraph_lines(text: str) -> List[str]:
 def _shape_line(text: str) -> str:
     cleaned = (text or "").strip()
     return f"[shape] {cleaned}" if cleaned else "[shape]"
+
+
+def _shape_tag_line(text: str) -> str:
+    """Serialize a shape as a single tagged line for the structured parser.
+
+    A shape's text may span several lines (e.g. an instruction followed by a
+    bullet/numbered list).  The newlines are folded onto one line with
+    :data:`SHAPE_LINE_SEPARATOR` so the parser keeps the whole shape as one
+    block (and later wraps all of it, list included, in ``{{...}}``); the parser
+    restores the newlines.
+    """
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return "[shape]"
+    folded = cleaned.replace(SHAPE_LINE_SEPARATOR, " ").replace("\n", SHAPE_LINE_SEPARATOR)
+    return f"[shape] {folded}"
 
 
 def _block_lines(block, *, table_as_tag: bool) -> List[str]:
@@ -35,7 +53,7 @@ def _block_lines(block, *, table_as_tag: bool) -> List[str]:
     if block.kind == "paragraph":
         return _paragraph_lines(block.text)
     if block.kind == "shape":
-        return [_shape_line(block.text)]
+        return [_shape_tag_line(block.text)] if table_as_tag else [_shape_line(block.text)]
     if block.kind == "table":
         rows = [" | ".join((cell or "").strip() for cell in row).strip() for row in block.rows]
         rows = [row for row in rows if row]

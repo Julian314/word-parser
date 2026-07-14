@@ -29,7 +29,7 @@ from special_conditions.models import (  # noqa: E402
 )
 
 
-def _sc_template() -> ParsedDocument:
+def _gc_template() -> ParsedDocument:
     sub = DocumentNode(
         depth=2,
         list_string="1.1",
@@ -46,8 +46,8 @@ def _sc_template() -> ParsedDocument:
     )
     return ParsedDocument(
         metadata=DocumentMetadata(
-            document_type=DocumentType.SPECIAL_CONDITIONS,
-            source_filename="sc.docx",
+            document_type=DocumentType.GENERAL_CONDITIONS,
+            source_filename="gc.docx",
             content_sha256="deadbeef",
         ),
         root_nodes=[scope],
@@ -86,7 +86,7 @@ def _skipped() -> DraftingResult:
 def _write(drafts) -> Document:
     directory = Path(tempfile.mkdtemp())
     out = directory / "drafted.docx"
-    DraftedDocxWriter(sc_template=_sc_template()).write(drafts, out)
+    DraftedDocxWriter(template=_gc_template()).write(drafts, out)
     assert out.exists()
     return Document(str(out))
 
@@ -112,6 +112,40 @@ def test_heading_formatting_is_taken_from_the_template():
     assert run.font.bold is True
 
 
+def test_template_heading_style_name_is_used_with_fallback():
+    # depth-1 uses a real built-in style; depth-2 uses a style absent from a
+    # fresh document, which must fall back to the built-in heading level.
+    sub = DocumentNode(
+        depth=2,
+        list_string="1.1",
+        heading_text="Sub",
+        heading_formatting=Formatting(style_name="Nonexistent GC Style", font_name="Arial"),
+    )
+    top = DocumentNode(
+        depth=1,
+        list_string="1",
+        heading_text="Top",
+        heading_formatting=Formatting(style_name="Heading 4", font_name="Arial"),
+        children=[sub],
+    )
+    template = ParsedDocument(
+        metadata=DocumentMetadata(
+            document_type=DocumentType.GENERAL_CONDITIONS,
+            source_filename="gc.docx",
+            content_sha256="c0ffee",
+        ),
+        root_nodes=[top],
+    )
+
+    directory = Path(tempfile.mkdtemp())
+    out = directory / "styled.docx"
+    DraftedDocxWriter(template=template).write([_drafted()], out)
+    by_text = {p.text: p for p in Document(str(out)).paragraphs if p.text}
+
+    assert by_text["3. Policy Terms"].style.name == "Heading 4"  # template style name
+    assert by_text["3.1. Duration"].style.name == "Heading 2"  # fallback (style absent)
+
+
 def test_skipped_article_keeps_a_traceable_placeholder():
     document = _write([_skipped()])
     texts = [p.text for p in document.paragraphs if p.text]
@@ -126,7 +160,7 @@ def test_write_drafted_docx_from_result():
     )
     directory = Path(tempfile.mkdtemp())
     out = directory / "result.docx"
-    returned = write_drafted_docx(result, out, sc_template=_sc_template())
+    returned = write_drafted_docx(result, out, template=_gc_template())
 
     assert returned == str(out)
     document = Document(str(out))

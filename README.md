@@ -101,7 +101,7 @@ Outputs:
 - out/two_pass_result.json: full audit trail (all prompts/responses, vote details, drafts).
 - out/drafted_articles: one drafted article text file per selected GC article.
 - out/drafted_special_conditions.docx: all drafted articles assembled into a single
-  Word document, styled to mirror the Special Conditions template (numbered headings
+  Word document, styled to mirror the General Conditions template (heading styles/fonts
   + body text). Written via `python-docx`, so no MS Word install is needed to produce it.
 
 ### Configuration

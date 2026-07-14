@@ -28,6 +28,14 @@ _REFERENCE_RE = re.compile(
 # Individual article numbers inside a reference body, e.g. "3", "6.3".
 _ARTICLE_NUM_RE = re.compile(r"\d+(?:\.\d+)*")
 
+# Sentinel that folds a multi-line shape's text (regular text + any bullet/
+# numbered list) onto its single ``[shape]`` tag line, so the line-based
+# round-trip keeps it as ONE shape block; it is decoded back to newlines when
+# the tag is parsed.  ASCII Unit Separator: it never occurs in cleaned template
+# text and (unlike \x1c-\x1e) is NOT a ``str.splitlines()`` boundary, so it
+# survives the parser's line splitting.
+SHAPE_LINE_SEPARATOR = "\x1f"
+
 
 class SpecialConditionsParser(ABC):
     """Strategy interface: turn raw SC text into a list of root sections."""
@@ -110,7 +118,12 @@ class StructuredTextParser(SpecialConditionsParser):
         return []  # pending references are now flushed
 
     def _handle_content(self, kind: str, rest: str, stack: List[ParsedSection]) -> None:
-        tag = ContentTag(kind=ContentKind(kind.lower()), text=rest.strip())
+        text = rest.strip()
+        if kind.lower() == ContentKind.SHAPE.value:
+            # Restore the newlines a multi-line shape (e.g. a bullet/numbered
+            # list) carried, so the whole instruction stays one shape block.
+            text = text.replace(SHAPE_LINE_SEPARATOR, "\n")
+        tag = ContentTag(kind=ContentKind(kind.lower()), text=text)
         current = stack[-1]
         if current.level == 0:
             logger.warning("Content before the first header is ignored: %r", tag.render())

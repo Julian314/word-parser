@@ -182,10 +182,10 @@ def main(argv=None) -> int:
         text = draft.clause_text or f"[NO OUTPUT] {draft.error}".strip()
         (drafts_dir / f"{_slug(draft.article)}.txt").write_text(text + "\n", encoding="utf-8")
 
-    # Also assemble every drafted article into one Word document that mirrors the
-    # Special Conditions template's heading/body format.
+    # Also assemble every drafted article into one Word document whose heading/
+    # body styling mirrors the General Conditions template it was drafted from.
     docx_path = out_dir / "drafted_special_conditions.docx"
-    write_drafted_docx(result, docx_path, sc_template=sc_doc)
+    write_drafted_docx(result, docx_path, template=gc_doc)
 
     logger.info("Done. Selected articles: %s", result.vote.selected_articles)
     logger.info("Audit JSON: %s", result_json)

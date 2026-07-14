@@ -1,9 +1,10 @@
 """Render the two-pass drafting result into a Word (.docx) document.
 
-The drafted Special Conditions are written with the same heading/body structure
-as the parsed treaty templates: each article number + heading becomes a Word
-heading (styled to mirror the Special Conditions template it was generated from),
-and the clause text becomes body paragraphs.
+The drafted articles are written with the same heading/body structure as the
+parsed treaty templates: each article number + heading becomes a Word heading
+and the clause text becomes body paragraphs.  Heading and body styling (paragraph
+style, font, size, weight, alignment) is taken from the General Conditions
+template the articles were drafted from, so the output mirrors that template.
 
 Uses :mod:`python-docx`, so it can *write* the document on any OS without MS Word
 installed (the Word/COM dependency only applies to *reading* .docx templates).
@@ -82,10 +83,10 @@ class DraftedDocxWriter:
 
     def __init__(
         self,
-        sc_template: Optional[ParsedDocument] = None,
+        template: Optional[ParsedDocument] = None,
         title: str = "Special Conditions",
     ) -> None:
-        self._headings, self._body = _collect_template_formatting(sc_template)
+        self._headings, self._body = _collect_template_formatting(template)
         self._title = title
 
     def write(self, drafts: Iterable[DraftingResult], output_path) -> str:
@@ -123,9 +124,17 @@ class DraftedDocxWriter:
         run.italic = True
 
     def _add_heading(self, document, text: str, depth: int) -> None:
-        paragraph = document.add_paragraph(style=f"Heading {depth}")
+        formatting = self._headings.get(depth)
+        fallback = f"Heading {min(depth, _MAX_HEADING_DEPTH)}"
+        # Prefer the template's own paragraph style; fall back to the built-in
+        # heading level when that style is not defined in a fresh document.
+        style = formatting.style_name if (formatting and formatting.style_name) else fallback
+        try:
+            paragraph = document.add_paragraph(style=style)
+        except KeyError:
+            paragraph = document.add_paragraph(style=fallback)
         run = paragraph.add_run(text)
-        _apply_formatting(paragraph, run, self._headings.get(depth))
+        _apply_formatting(paragraph, run, formatting)
 
     def _add_body(self, document, text: str) -> None:
         paragraph = document.add_paragraph()
@@ -140,10 +149,14 @@ def _heading_depth(number: str) -> int:
 def write_drafted_docx(
     result,
     output_path,
-    sc_template: Optional[ParsedDocument] = None,
+    template: Optional[ParsedDocument] = None,
     title: str = "Special Conditions",
 ) -> str:
-    """Write a ``TwoPassResult``'s drafts to a .docx and return the output path."""
-    return DraftedDocxWriter(sc_template=sc_template, title=title).write(
+    """Write a ``TwoPassResult``'s drafts to a .docx and return the output path.
+
+    ``template`` is the parsed General Conditions document whose heading/body
+    formatting the output mirrors.
+    """
+    return DraftedDocxWriter(template=template, title=title).write(
         result.drafts, output_path
     )
