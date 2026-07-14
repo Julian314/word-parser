@@ -145,7 +145,8 @@ def test_drafting_prompt_from_job_has_all_three_inputs():
     )
     user = messages[1].content
     assert "The reinsurer covers" in user  # GC article text
-    assert "[shape] Insert covered business from the term sheet." in user  # SC instruction
+    # Shape (drafting instruction) text is wrapped in double curly braces.
+    assert "{{Insert covered business from the term sheet.}}" in user
     assert "Quota Share: 50%" in user  # Term Sheet
 
     # An unresolved GC article is surfaced on the job so Pass 2 can skip it.

@@ -9,6 +9,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from special_conditions import (  # noqa: E402
     ConditionMapper,
+    ContentKind,
+    ContentTag,
     StructuredTextParser,
 )
 
@@ -37,6 +39,13 @@ EXAMPLE = """
 def _map(text):
     parser = StructuredTextParser()
     return ConditionMapper().map(parser.parse(text))
+
+
+def test_shape_content_renders_in_double_curly_braces():
+    assert ContentTag(kind=ContentKind.SHAPE, text="Insert cover.").render() == "{{Insert cover.}}"
+    # Plain text is untouched; a bare (text-less) shape stays a placeholder tag.
+    assert ContentTag(kind=ContentKind.TEXT, text="Body text.").render() == "Body text."
+    assert ContentTag(kind=ContentKind.SHAPE).render() == "[shape]"
 
 
 def test_direct_subheader_mapping_and_content():

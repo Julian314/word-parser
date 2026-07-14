@@ -45,6 +45,7 @@ from special_conditions import (
     TreatyDraftingWorkflow,
 )
 from special_conditions.adapters import parsed_document_to_plain_text
+from docx_writer import write_drafted_docx
 from template_store import TemplateStore
 
 logger = logging.getLogger(__name__)
@@ -181,9 +182,15 @@ def main(argv=None) -> int:
         text = draft.clause_text or f"[NO OUTPUT] {draft.error}".strip()
         (drafts_dir / f"{_slug(draft.article)}.txt").write_text(text + "\n", encoding="utf-8")
 
+    # Also assemble every drafted article into one Word document that mirrors the
+    # Special Conditions template's heading/body format.
+    docx_path = out_dir / "drafted_special_conditions.docx"
+    write_drafted_docx(result, docx_path, sc_template=sc_doc)
+
     logger.info("Done. Selected articles: %s", result.vote.selected_articles)
     logger.info("Audit JSON: %s", result_json)
     logger.info("Drafted articles: %s (%d files)", drafts_dir, len(result.drafts))
+    logger.info("Drafted DOCX: %s", docx_path)
     return 0
 
 

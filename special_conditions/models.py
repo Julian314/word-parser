@@ -31,11 +31,16 @@ class ContentTag(BaseModel):
     text: str = Field(default="", description="Actual content; empty for a bare placeholder tag.")
 
     def render(self) -> str:
-        """Human/LLM-readable representation of the block."""
+        """Human/LLM-readable representation of the block.
+
+        Shape text carries the drafting instructions from the Special Conditions
+        template; it is wrapped in double curly braces (``{{...}}``) so the LLM
+        can tell it apart from the single-brace Term Sheet wording it must emit.
+        """
         if not self.text:
             return f"[{self.kind.value}]"
         if self.kind is ContentKind.SHAPE:
-            return f"[shape] {self.text}"
+            return "{{" + self.text + "}}"
         return self.text
 
 
