@@ -106,6 +106,67 @@ def test_heading_style_without_numbering_is_structural():
     assert isinstance(roots[0].content[0], ParagraphBlock)
 
 
+def _list_item(text, list_string, list_level):
+    """A numbered *body-list* item (List Paragraph style, body outline level)."""
+    return RawParagraph(
+        text=text,
+        list_string=list_string,
+        list_level=list_level,
+        outline_level=10,
+        formatting=Formatting(style_name="List Paragraph"),
+    )
+
+
+def test_numbered_body_list_stays_content_and_does_not_split_article():
+    # Regression: a numbered list inside 8.2 must not tear 8.2's list items (nor
+    # the following article 8.3) out of article 8. The dotted article numbers are
+    # the only structural separators.
+    raw = [
+        _heading("Test", "8", 1),
+        _heading("Testtt", "8.1", 2),
+        _body("some text"),
+        _heading("Testtttt", "8.2", 2),
+        _body("some text"),
+        _list_item("listA", "1.", 1),
+        _list_item("listB", "2.", 1),
+        _heading("Testttttttt", "8.3", 2),
+    ]
+    roots = HierarchyBuilder().build(iter(raw))
+
+    # Only article 8 is a root; 8.1/8.2/8.3 are its children.
+    assert [n.list_string for n in roots] == ["8"]
+    article8 = roots[0]
+    assert [c.list_string for c in article8.children] == ["8.1", "8.2", "8.3"]
+
+    # The list items are preserved as content of 8.2, with their markers intact.
+    section82 = article8.children[1]
+    body_texts = [b.text for b in section82.content if isinstance(b, ParagraphBlock)]
+    assert body_texts == ["some text", "1. listA", "2. listB"]
+
+
+def test_dotted_numbers_are_structural_without_heading_style():
+    # Even absent heading styles/outline levels, a dotted article number nests
+    # correctly, while a single-level body marker does not break the hierarchy.
+    raw = [
+        RawParagraph(text="Parent", list_string="8", list_level=1, outline_level=10),
+        RawParagraph(text="Child", list_string="8.1", list_level=2, outline_level=10),
+        RawParagraph(text="item", list_string="1.", list_level=1, outline_level=10),
+    ]
+    roots = HierarchyBuilder().build(iter(raw))
+
+    # '8' (heading-outline body + no dot) is not recognised as an article here,
+    # but the dotted '8.1' is; the plain '1.' marker stays content.
+    assert any(n.list_string == "8.1" for n in _iter_all(roots))
+    labels = [b.text for n in _iter_all(roots) for b in n.content if isinstance(b, ParagraphBlock)]
+    assert "1. item" in labels
+
+
+def _iter_all(nodes):
+    for node in nodes:
+        yield node
+        yield from _iter_all(node.children)
+
+
 def test_node_ids_and_json_round_trip():
     raw = [_heading("Definitions", "1.", 1), _heading("Cedent", "1.1", 2)]
     roots = HierarchyBuilder().build(iter(raw))

@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import List
 
-from .models import ConditionMapping, ContentTag, ParsedSection
+from .models import ConditionMapping, ContentKind, ContentTag, ParsedSection
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +47,12 @@ class ConditionMapper:
         blocks: List[ContentTag] = list(section.content)
         for child in section.children:
             if not child.references:
+                # Keep the sub-section heading (number + title): it often carries
+                # useful drafting context that would otherwise be lost, since the
+                # child does not form its own mapping.
+                label = child.label.strip()
+                if label:
+                    blocks.append(ContentTag(kind=ContentKind.TEXT, text=label))
                 blocks.extend(self._aggregate_content(child))
         return blocks
 

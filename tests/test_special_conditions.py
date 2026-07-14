@@ -97,8 +97,10 @@ def test_reference_right_under_main_header_absorbs_unreferenced_children():
     policy = mappings[0]
     assert policy.special_condition_ref == "2"
     assert policy.general_condition_articles == ["3"]
-    # The unreferenced child's content is absorbed into the section mapping.
-    assert [t.kind.value for t in policy.content] == ["text"]
+    # The unreferenced child's heading and content are absorbed, so the
+    # sub-heading is preserved for the drafting prompt.
+    assert [t.kind.value for t in policy.content] == ["text", "text"]
+    assert policy.content[0].text == "2.1 Sub Without Ref"
 
 
 def test_mappings_cover_all_referenced_sections():
