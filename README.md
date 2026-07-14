@@ -60,6 +60,47 @@ See a runnable, network-free example (deterministic mock LLM):
 python -m special_conditions.llm_demo
 ```
 
+### Quick start with real API
+
+1. Install dependencies in your venv:
+
+```bash
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+2. Put your API key in [.env](.env):
+
+```env
+OPENAI_API_KEY=your_real_key_here
+OPENAI_MODEL=gpt-4o-mini
+```
+
+3. Run the full two-pass workflow.
+
+Option A (parse DOCX directly, requires Windows + Word/COM):
+
+```bash
+python run_two_pass_workflow.py \
+  --gc-docx "path/to/General Conditions.docx" \
+  --sc-docx "path/to/Special Conditions.docx" \
+  --term-docx "path/to/Term Sheet.docx" \
+  --out-dir out
+```
+
+Option B (cross-platform: use prebuilt templates JSON + term-sheet text):
+
+```bash
+python run_two_pass_from_json.py \
+  --templates-json path/to/templates.json \
+  --term-sheet-txt path/to/term_sheet.txt \
+  --out-dir out
+```
+
+Outputs:
+- out/two_pass_result.json: full audit trail (all prompts/responses, vote details, drafts).
+- out/drafted_articles: one drafted article text file per selected GC article.
+
 ### Configuration
 
 `LLMConfig` (per pass) controls the model call and its transport retries:
