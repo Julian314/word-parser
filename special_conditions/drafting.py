@@ -34,6 +34,8 @@ from .models import (
     ConditionMapping,
     DraftingJob,
     DraftingPayload,
+    GcOutline,
+    GcOutlineEntry,
     GeneralConditionArticle,
 )
 from .parser import SpecialConditionsParser, StructuredTextParser
@@ -52,6 +54,24 @@ def normalize_article(article: str) -> str:
 def _article_sort_key(article: str) -> Tuple[int, ...]:
     """Natural sort key so '2.1' < '3' < '6.3' rather than lexicographic order."""
     return tuple(int(part) for part in normalize_article(article).split(".") if part.isdigit())
+
+
+def build_gc_outline(document: ParsedDocument) -> GcOutline:
+    """Build the Pass 1 GC outline (article numbers + headings) from a GC template.
+
+    Every numbered node contributes one entry (articles and sub-articles alike),
+    de-duplicated on the normalized number so the outline mirrors the same set of
+    articles the :class:`GeneralConditionsIndex` can later resolve.
+    """
+    entries: List[GcOutlineEntry] = []
+    seen: set = set()
+    for node in document.iter_nodes():
+        article = normalize_article(node.list_string)
+        if not article or article in seen:
+            continue
+        seen.add(article)
+        entries.append(GcOutlineEntry(article=article, heading=node.heading_text))
+    return GcOutline(entries=entries)
 
 
 class GeneralConditionsIndex:
