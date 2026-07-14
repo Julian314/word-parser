@@ -16,11 +16,13 @@ from models import (  # noqa: E402
     ParsedDocument,
     ShapeBlock,
 )
+from special_conditions.clause_drafting import render_sc_sections  # noqa: E402
 from special_conditions.drafting import (  # noqa: E402
     GeneralConditionsIndex,
-    TreatyDraftingPipeline,
+    build_drafting_jobs,
     normalize_article,
 )
+from special_conditions.llm_prompts import build_drafting_messages  # noqa: E402
 
 
 def _para(text: str) -> ParagraphBlock:
@@ -110,36 +112,45 @@ def test_gc_index_resolves_article_with_subclauses():
 
 
 def test_pipeline_builds_gc_centric_jobs():
-    payload = TreatyDraftingPipeline().build_payload(_gc_document(), _sc_document(), TERM_SHEET)
+    gc_index = GeneralConditionsIndex(_gc_document())
+    jobs = build_drafting_jobs(gc_index, _sc_document())
 
-    articles = [job.general_condition.article for job in payload.jobs]
+    articles = [job.general_condition.article for job in jobs]
     assert articles == ["2.1", "3", "6.3"]
 
-    job_21 = payload.jobs[0]
+    job_21 = jobs[0]
     assert job_21.general_condition.found is True
     assert "reinsurer covers" in job_21.general_condition.text
     assert [m.special_condition_ref for m in job_21.related_special_conditions] == ["1.1"]
 
     # SC 2 references both 3 and 6.3, so it appears under each of those GC jobs.
-    job_3 = payload.jobs[1]
-    job_63 = payload.jobs[2]
+    job_3 = jobs[1]
+    job_63 = jobs[2]
     assert [m.special_condition_ref for m in job_3.related_special_conditions] == ["2"]
     assert [m.special_condition_ref for m in job_63.related_special_conditions] == ["2"]
     assert job_63.general_condition.found is False
 
 
-def test_rendered_prompt_has_all_three_inputs():
-    pipeline = TreatyDraftingPipeline()
-    payload = pipeline.build_payload(_gc_document(), _sc_document(), TERM_SHEET)
-    prompts = dict(pipeline.prompt_generator.render_payload(payload))
+def test_drafting_prompt_from_job_has_all_three_inputs():
+    gc_index = GeneralConditionsIndex(_gc_document())
+    jobs = build_drafting_jobs(gc_index, _sc_document())
+    job_21 = next(job for job in jobs if job.general_condition.article == "2.1")
 
-    prompt_21 = prompts["2.1"]
-    assert "GENERAL CONDITIONS ARTICLE 2.1" in prompt_21
-    assert "The reinsurer covers" in prompt_21  # GC article text
-    assert "[shape] Insert covered business from the term sheet." in prompt_21  # SC instruction
-    assert "Quota Share: 50%" in prompt_21  # Term Sheet
+    # The real Pass-2 prompt is built from the resolved GC text, the rendered SC
+    # sections and the Term Sheet.
+    messages = build_drafting_messages(
+        job_21.general_condition.text,
+        render_sc_sections(job_21.related_special_conditions),
+        TERM_SHEET,
+    )
+    user = messages[1].content
+    assert "The reinsurer covers" in user  # GC article text
+    assert "[shape] Insert covered business from the term sheet." in user  # SC instruction
+    assert "Quota Share: 50%" in user  # Term Sheet
 
-    assert "[Article not found in the General Conditions template]" in prompts["6.3"]
+    # An unresolved GC article is surfaced on the job so Pass 2 can skip it.
+    job_63 = next(job for job in jobs if job.general_condition.article == "6.3")
+    assert job_63.general_condition.found is False
 
 
 def _run_all():

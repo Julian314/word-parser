@@ -77,6 +77,15 @@ def _clean_shape_text(text: str) -> str:
     return "\n".join(lines).strip()
 
 
+def file_sha256(path: str) -> str:
+    """Return the SHA-256 hex digest of a file's raw bytes (streamed in chunks)."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 @dataclass
 class RawParagraph:
     """A flat, COM-free record of one paragraph, table, or shape from Word.
@@ -398,13 +407,6 @@ class DocxTemplateParser:
         if not os.path.exists(self.filepath):
             raise FileNotFoundError(f"Cannot find document at: {self.filepath}")
 
-    def _source_sha256(self) -> str:
-        digest = hashlib.sha256()
-        with open(self.filepath, "rb") as handle:
-            for chunk in iter(lambda: handle.read(65536), b""):
-                digest.update(chunk)
-        return digest.hexdigest()
-
     def parse(self) -> ParsedDocument:
         """Open the document in Word, extract it, and build the parsed model."""
         with WordApplication() as word_app:
@@ -424,7 +426,7 @@ class DocxTemplateParser:
         metadata = DocumentMetadata(
             document_type=self.document_type,
             source_filename=os.path.basename(self.filepath),
-            content_sha256=self._source_sha256(),
+            content_sha256=file_sha256(self.filepath),
             word_version=word_version,
         )
         parsed = ParsedDocument(metadata=metadata, root_nodes=root_nodes)

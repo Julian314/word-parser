@@ -75,13 +75,6 @@ class ConditionMapping(BaseModel):
     )
 
 
-class PromptPayload(BaseModel):
-    """The final, LLM-ready payload: the mappings plus the Term Sheet."""
-
-    term_sheet: str = Field(description="The product Term Sheet (mocked for now).")
-    mappings: List[ConditionMapping] = Field(default_factory=list)
-
-
 class GeneralConditionArticle(BaseModel):
     """A General Conditions article resolved from the GC template.
 
@@ -102,18 +95,11 @@ class DraftingJob(BaseModel):
 
     This is the GC-centric inversion of :class:`ConditionMapping`: everything the
     LLM needs to draft the Special Conditions text for one General Conditions
-    article (the Term Sheet is shared and lives on :class:`DraftingPayload`).
+    article (the Term Sheet is shared and passed alongside the job).
     """
 
     general_condition: GeneralConditionArticle
     related_special_conditions: List[ConditionMapping] = Field(default_factory=list)
-
-
-class DraftingPayload(BaseModel):
-    """The full deliverable: the shared Term Sheet plus one job per GC article."""
-
-    term_sheet: str = Field(default="", description="Product Term Sheet text.")
-    jobs: List[DraftingJob] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------

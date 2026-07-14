@@ -76,12 +76,12 @@ OPENAI_API_KEY=your_real_key_here
 OPENAI_MODEL=gpt-4o-mini
 ```
 
-3. Run the full two-pass workflow.
+3. Run the full two-pass workflow with `run_two_pass.py` (one runner, two input modes).
 
 Option A (parse DOCX directly, requires Windows + Word/COM):
 
 ```bash
-python run_two_pass_workflow.py \
+python run_two_pass.py \
   --gc-docx "path/to/General Conditions.docx" \
   --sc-docx "path/to/Special Conditions.docx" \
   --term-docx "path/to/Term Sheet.docx" \
@@ -91,7 +91,7 @@ python run_two_pass_workflow.py \
 Option B (cross-platform: use prebuilt templates JSON + term-sheet text):
 
 ```bash
-python run_two_pass_from_json.py \
+python run_two_pass.py \
   --templates-json path/to/templates.json \
   --term-sheet-txt path/to/term_sheet.txt \
   --out-dir out

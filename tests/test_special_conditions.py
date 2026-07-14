@@ -9,7 +9,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from special_conditions import (  # noqa: E402
     ConditionMapper,
-    SpecialConditionsPipeline,
     StructuredTextParser,
 )
 
@@ -93,13 +92,15 @@ def test_reference_right_under_main_header_absorbs_unreferenced_children():
     assert [t.kind.value for t in policy.content] == ["text"]
 
 
-def test_rendered_prompt_contains_term_sheet_and_articles():
-    pipeline = SpecialConditionsPipeline(term_sheet="MOCK TERM SHEET")
-    rendered = pipeline.render(EXAMPLE)
-    assert "MOCK TERM SHEET" in rendered
-    assert "General Conditions Article(s): 2.1" in rendered
-    assert "General Conditions Article(s): 3, 6.3" in rendered
-    assert "1.1 Business Covered" in rendered
+def test_mappings_cover_all_referenced_sections():
+    mappings = _map(EXAMPLE)
+    by_ref = {m.special_condition_ref: m for m in mappings}
+
+    # Every SC section that references a GC article becomes a mapping, titles kept.
+    assert set(by_ref) == {"1.1", "1.2", "1.3", "2"}
+    assert by_ref["1.1"].general_condition_articles == ["2.1"]
+    assert by_ref["1.1"].special_condition_title == "Business Covered"
+    assert by_ref["2"].general_condition_articles == ["3", "6.3"]
 
 
 def _run_all():

@@ -1,22 +1,17 @@
 """General Conditions resolution and GC-centric drafting-job assembly.
 
-This module turns the SC-centric mappings (from :class:`ConditionMapper`) into
-the GC-centric bundles an LLM needs: for each referenced General Conditions
-article it collects the real GC article text plus every Special Conditions
-section that references it, ready to be sent - with the Term Sheet and a drafting
-prompt - to an LLM to draft the Special Conditions text.
-
-Pipeline stages (each independently testable and injectable):
+Turns the SC-centric mappings (from :class:`ConditionMapper`) into the GC-centric
+bundles Pass 2 needs: for each referenced General Conditions article, collect the
+real GC article text plus every Special Conditions section that references it.
 
     ParsedDocument(GC) ---> GeneralConditionsIndex ----+
                                                        |
     ParsedDocument(SC) -> parser -> ConditionMapper ---+-> DraftingJobBuilder
-                                                       |        |
-                                                       |        v
-    term_sheet (str) --------------------------------> DraftingPayload
                                                                 |
                                                                 v
-                                                    DraftingPromptGenerator
+                                                         List[DraftingJob]
+
+:func:`build_drafting_jobs` wires these stages into a single call.
 """
 
 from __future__ import annotations
@@ -33,7 +28,6 @@ from .mapper import ConditionMapper
 from .models import (
     ConditionMapping,
     DraftingJob,
-    DraftingPayload,
     GcOutline,
     GcOutlineEntry,
     GeneralConditionArticle,
@@ -125,89 +119,21 @@ class DraftingJobBuilder:
         return jobs
 
 
-class DraftingPromptGenerator:
-    """Renders a drafting job (+ Term Sheet) into an LLM-ready prompt string."""
-
-    DEFAULT_INSTRUCTION = (
-        "You are drafting the Special Conditions (SC) of a life reinsurance treaty.\n"
-        "Using (1) the governing General Conditions (GC) article, (2) the Special\n"
-        "Conditions drafting instructions below (including any [shape] guidance), and\n"
-        "(3) the product Term Sheet, write the final Special Conditions text for the\n"
-        "referenced section(s).\n"
-        "Rules:\n"
-        "- Respect the GC article's structure, numbering and defined terms.\n"
-        "- Apply the concrete values from the Term Sheet.\n"
-        "- Treat [shape] blocks as authoring instructions, not literal text to copy.\n"
-        "- Output only the drafted Special Conditions text."
-    )
-
-    def __init__(self, instruction: Optional[str] = None) -> None:
-        self.instruction = instruction or self.DEFAULT_INSTRUCTION
-
-    def render_job(self, job: DraftingJob, term_sheet: str) -> str:
-        gc = job.general_condition
-        lines: List[str] = [
-            "=== DRAFTING INSTRUCTION ===",
-            self.instruction,
-            "",
-            f"=== GENERAL CONDITIONS ARTICLE {gc.article} ===",
-        ]
-        if gc.found:
-            # gc.text already leads with the numbered heading, so the title is
-            # not repeated here (it remains available on the structured model).
-            lines.append(gc.text or "(no body text)")
-        else:
-            lines.append("[Article not found in the General Conditions template]")
-
-        lines.append("")
-        lines.append("=== RELATED SPECIAL CONDITIONS SECTION(S) ===")
-        for mapping in job.related_special_conditions:
-            heading = f"{mapping.special_condition_ref} {mapping.special_condition_title}".strip()
-            lines.append(f"--- SC {heading} ---")
-            if mapping.content:
-                lines.extend(f"  - {tag.render()}" for tag in mapping.content)
-            else:
-                lines.append("  (no content)")
-
-        lines.append("")
-        lines.append("=== TERM SHEET ===")
-        lines.append(term_sheet.strip() or "(none)")
-        return "\n".join(lines)
-
-    def render_payload(self, payload: DraftingPayload) -> List[Tuple[str, str]]:
-        """Render every job to ``(gc_article, prompt)`` pairs."""
-        return [
-            (job.general_condition.article, self.render_job(job, payload.term_sheet))
-            for job in payload.jobs
-        ]
-
-
-class TreatyDraftingPipeline:
-    """End-to-end: parsed GC + SC + Term Sheet -> GC-centric drafting payload.
+def build_drafting_jobs(
+    gc_index: GeneralConditionsIndex,
+    special_conditions: ParsedDocument,
+    sc_parser: Optional[SpecialConditionsParser] = None,
+    mapper: Optional[ConditionMapper] = None,
+) -> List[DraftingJob]:
+    """Parse the SC template and assemble one GC-centric :class:`DraftingJob` per article.
 
     Every stage is injectable, so supporting a new SC input format only requires
     passing a different :class:`SpecialConditionsParser`; the rest is unchanged.
     """
-
-    def __init__(
-        self,
-        sc_parser: Optional[SpecialConditionsParser] = None,
-        mapper: Optional[ConditionMapper] = None,
-        prompt_generator: Optional[DraftingPromptGenerator] = None,
-    ) -> None:
-        self._sc_parser = sc_parser or StructuredTextParser()
-        self._mapper = mapper or ConditionMapper()
-        self.prompt_generator = prompt_generator or DraftingPromptGenerator()
-
-    def build_payload(
-        self,
-        general_conditions: ParsedDocument,
-        special_conditions: ParsedDocument,
-        term_sheet: str,
-    ) -> DraftingPayload:
-        gc_index = GeneralConditionsIndex(general_conditions)
-        sc_sections = self._sc_parser.parse(parsed_document_to_sc_input(special_conditions))
-        mappings = self._mapper.map(sc_sections)
-        jobs = DraftingJobBuilder(gc_index).build(mappings)
-        logger.info("Built %d drafting job(s) from %d SC mapping(s).", len(jobs), len(mappings))
-        return DraftingPayload(term_sheet=term_sheet, jobs=jobs)
+    sc_parser = sc_parser or StructuredTextParser()
+    mapper = mapper or ConditionMapper()
+    sc_sections = sc_parser.parse(parsed_document_to_sc_input(special_conditions))
+    mappings = mapper.map(sc_sections)
+    jobs = DraftingJobBuilder(gc_index).build(mappings)
+    logger.info("Built %d drafting job(s) from %d SC mapping(s).", len(jobs), len(mappings))
+    return jobs

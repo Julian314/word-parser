@@ -1,15 +1,17 @@
-"""Special Conditions mapping pipeline.
+"""Special Conditions two-pass LLM drafting pipeline.
 
-Parses a Special Conditions (SC) document, extracts the referenced General
-Conditions (GC) articles, maps them to their SC section content, and renders an
-LLM-ready prompt payload alongside a Term Sheet.
+Parses the General/Special Conditions templates and a Term Sheet, selects the
+relevant GC articles (Pass 1: self-consistency + majority vote) and drafts the
+Special Conditions clause for each (Pass 2).
 
 Public API::
 
-    from special_conditions import SpecialConditionsPipeline
+    from special_conditions import (
+        FunctionLLMClient, RetryingLLMClient, LLMConfig, TreatyDraftingWorkflow,
+    )
 
-    pipeline = SpecialConditionsPipeline(term_sheet="...")
-    prompt = pipeline.render(raw_sc_text)
+    workflow = TreatyDraftingWorkflow(RetryingLLMClient(FunctionLLMClient(call)))
+    result = workflow.run(gc_document, sc_document, term_sheet)
 """
 
 from __future__ import annotations
@@ -22,9 +24,8 @@ from .adapters import (
 from .clause_drafting import ClauseDrafter, render_sc_sections
 from .drafting import (
     DraftingJobBuilder,
-    DraftingPromptGenerator,
     GeneralConditionsIndex,
-    TreatyDraftingPipeline,
+    build_drafting_jobs,
     build_gc_outline,
     normalize_article,
 )
@@ -51,7 +52,6 @@ from .models import (
     ContentKind,
     ContentTag,
     DraftingJob,
-    DraftingPayload,
     DraftingRequest,
     DraftingResult,
     GcOutline,
@@ -63,12 +63,9 @@ from .models import (
     LLMUsage,
     MajorityVoteResult,
     ParsedSection,
-    PromptPayload,
     TwoPassResult,
 )
 from .parser import SpecialConditionsParser, StructuredTextParser
-from .pipeline import SpecialConditionsPipeline
-from .prompt import PromptGenerator
 from .selection import ArticleSelector, parse_selection
 from .workflow import TreatyDraftingWorkflow
 
@@ -87,8 +84,6 @@ __all__ = [
     "DRAFTING_SYSTEM_PROMPT",
     "DraftingJob",
     "DraftingJobBuilder",
-    "DraftingPayload",
-    "DraftingPromptGenerator",
     "DraftingRequest",
     "DraftingResult",
     "FunctionLLMClient",
@@ -104,16 +99,13 @@ __all__ = [
     "LLMUsage",
     "MajorityVoteResult",
     "ParsedSection",
-    "PromptGenerator",
-    "PromptPayload",
     "RetryingLLMClient",
     "SELECTION_SYSTEM_PROMPT",
     "SpecialConditionsParser",
-    "SpecialConditionsPipeline",
     "StructuredTextParser",
-    "TreatyDraftingPipeline",
     "TreatyDraftingWorkflow",
     "TwoPassResult",
+    "build_drafting_jobs",
     "build_drafting_messages",
     "build_gc_outline",
     "build_selection_messages",

@@ -15,15 +15,14 @@ normalized selections and the final voted set).
 from __future__ import annotations
 
 import logging
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 from models import ParsedDocument
 
-from .adapters import parsed_document_to_sc_input
 from .clause_drafting import ClauseDrafter
 from .drafting import (
-    DraftingJobBuilder,
     GeneralConditionsIndex,
+    build_drafting_jobs,
     build_gc_outline,
     normalize_article,
 )
@@ -84,7 +83,12 @@ class TreatyDraftingWorkflow:
         vote = self._selector.select(outline, term_sheet)
 
         # Resolve GC-centric jobs from the SC template mappings, keyed by article.
-        jobs_by_article = self._build_jobs_by_article(special_conditions, gc_index)
+        jobs = build_drafting_jobs(
+            gc_index, special_conditions, self._sc_parser, self._mapper
+        )
+        jobs_by_article = {
+            normalize_article(job.general_condition.article): job for job in jobs
+        }
 
         # Pass 2: draft each voted article.
         drafts: List[DraftingResult] = []
@@ -107,11 +111,3 @@ class TreatyDraftingWorkflow:
             sum(1 for draft in drafts if draft.skipped),
         )
         return TwoPassResult(vote=vote, drafts=drafts)
-
-    def _build_jobs_by_article(
-        self, special_conditions: ParsedDocument, gc_index: GeneralConditionsIndex
-    ) -> Dict[str, DraftingJob]:
-        sc_sections = self._sc_parser.parse(parsed_document_to_sc_input(special_conditions))
-        mappings = self._mapper.map(sc_sections)
-        jobs = DraftingJobBuilder(gc_index).build(mappings)
-        return {normalize_article(job.general_condition.article): job for job in jobs}
