@@ -17,11 +17,14 @@ audit models rather than only being logged.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+import os
 import random
 import time
 from abc import ABC, abstractmethod
-from typing import Callable, List, Optional, Sequence, Union
+from typing import Callable, Dict, List, Optional, Sequence, Union
 
 from .models import ChatMessage, LLMConfig, LLMResponse
 
@@ -151,3 +154,90 @@ class RetryingLLMClient(LLMClient):
         delay = min(config.backoff_base_s * (2**attempt), config.backoff_max_s)
         # Full jitter (delay * U[0,1)) avoids synchronized retry storms.
         return delay * self._jitter()
+
+
+class CachingLLMClient(LLMClient):
+    """Memoizes completions to avoid re-sending identical prompts.
+
+    Composes like the other clients, sitting *outside* the retry layer so cache
+    hits skip the network (and transient errors are never cached)::
+
+        provider SDK -> FunctionLLMClient -> RetryingLLMClient -> CachingLLMClient
+
+    By default only deterministic calls (``temperature == 0``) are cached, so the
+    Pass 1 self-consistency runs (sampled at ``temperature > 0``) still yield
+    independent samples; set ``cache_sampled=True`` to cache those too.  An
+    optional ``cache_dir`` persists entries as JSON so repeated runs over the
+    same documents reuse earlier responses across processes.
+    """
+
+    def __init__(
+        self,
+        inner: LLMClient,
+        *,
+        cache_dir: Optional[str] = None,
+        cache_sampled: bool = False,
+    ) -> None:
+        self._inner = inner
+        self._cache_dir = cache_dir
+        self._cache_sampled = cache_sampled
+        self._memory: Dict[str, LLMResponse] = {}
+        if cache_dir:
+            os.makedirs(cache_dir, exist_ok=True)
+
+    def complete(self, messages: Sequence[ChatMessage], config: LLMConfig) -> LLMResponse:
+        messages = list(messages)
+        if not (self._cache_sampled or config.temperature == 0.0):
+            return self._inner.complete(messages, config)
+
+        key = self._cache_key(messages, config)
+        cached = self._get(key)
+        if cached is not None:
+            logger.info("llm.cache hit model=%s key=%s", config.model, key[:12])
+            return cached.model_copy(deep=True)
+
+        response = self._inner.complete(messages, config)
+        self._put(key, response)
+        return response
+
+    def _cache_key(self, messages: List[ChatMessage], config: LLMConfig) -> str:
+        payload = {
+            "model": config.model,
+            "temperature": config.temperature,
+            "max_tokens": config.max_tokens,
+            "messages": [
+                {"role": message.role.value, "content": message.content}
+                for message in messages
+            ],
+        }
+        blob = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+        return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+    def _get(self, key: str) -> Optional[LLMResponse]:
+        cached = self._memory.get(key)
+        if cached is not None:
+            return cached
+        if self._cache_dir:
+            path = os.path.join(self._cache_dir, f"{key}.json")
+            try:
+                with open(path, "r", encoding="utf-8") as handle:
+                    cached = LLMResponse.model_validate_json(handle.read())
+            except FileNotFoundError:
+                return None
+            except (OSError, ValueError) as exc:
+                logger.warning("llm.cache read failed key=%s error=%s", key[:12], exc)
+                return None
+            self._memory[key] = cached
+            return cached
+        return None
+
+    def _put(self, key: str, response: LLMResponse) -> None:
+        self._memory[key] = response
+        if self._cache_dir:
+            path = os.path.join(self._cache_dir, f"{key}.json")
+            try:
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write(response.model_dump_json())
+            except OSError as exc:
+                logger.warning("llm.cache write failed key=%s error=%s", key[:12], exc)
+

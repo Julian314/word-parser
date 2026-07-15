@@ -14,7 +14,7 @@ import logging
 from pathlib import Path
 from typing import Dict, Optional
 
-from extractor import DocxTemplateParser
+from extractor import DocxTemplateParser, file_sha256
 from models import DocumentType, ParsedDocument, TemplateLibrary
 
 logger = logging.getLogger(__name__)
@@ -85,16 +85,8 @@ class TemplateStore:
         Lets the yearly build be skipped when the input templates are unchanged.
         ``sources`` maps each document type to its current .docx path.
         """
-        from hashlib import sha256
-
         for document_type, filepath in sources.items():
             stored = self.library.get(document_type)
-            if stored is None:
-                return False
-            digest = sha256()
-            with open(filepath, "rb") as handle:
-                for chunk in iter(lambda: handle.read(65536), b""):
-                    digest.update(chunk)
-            if digest.hexdigest() != stored.metadata.content_sha256:
+            if stored is None or file_sha256(filepath) != stored.metadata.content_sha256:
                 return False
         return True

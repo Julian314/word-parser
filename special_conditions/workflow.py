@@ -15,17 +15,19 @@ normalized selections and the final voted set).
 from __future__ import annotations
 
 import logging
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 from models import ParsedDocument
 
-from .adapters import parsed_document_to_sc_input
 from .clause_drafting import ClauseDrafter
 from .drafting import (
     DraftingJobBuilder,
     GeneralConditionsIndex,
     build_gc_outline,
     normalize_article,
+    parse_condition_mappings,
+    restrict_outline,
+    sc_covered_articles,
 )
 from .llm import LLMClient
 from .mapper import ConditionMapper
@@ -80,38 +82,57 @@ class TreatyDraftingWorkflow:
         gc_index = GeneralConditionsIndex(general_conditions)
         outline = build_gc_outline(general_conditions)
 
-        # Pass 1: self-consistent article selection.
-        vote = self._selector.select(outline, term_sheet)
+        # Parse the SC template once into flat GC<->SC mappings; both the Pass 1
+        # outline restriction and the Pass 2 chapter jobs are derived from these.
+        mappings = parse_condition_mappings(
+            special_conditions, self._sc_parser, self._mapper
+        )
 
-        # Resolve GC-centric jobs from the SC template mappings, keyed by article.
-        jobs_by_article = self._build_jobs_by_article(special_conditions, gc_index)
+        # Restrict the Pass 1 outline to GC articles an SC template section
+        # actually references, so the selector never picks an article that has no
+        # SC template article to draft from.
+        covered_outline = restrict_outline(outline, sc_covered_articles(mappings))
+        logger.info(
+            "Restricted Pass 1 outline to %d of %d GC article(s) with SC coverage.",
+            len(covered_outline.entries),
+            len(outline.entries),
+        )
 
-        # Pass 2: draft each voted article.
+        # Pass 1: granular, self-consistent article selection over the covered outline.
+        vote = self._selector.select(covered_outline, term_sheet)
+
+        # Assemble one drafting job per *chapter* (top-level GC article): the whole
+        # chapter plus every SC template section mapping to any article inside it.
+        jobs = DraftingJobBuilder(gc_index).build(mappings)
+        jobs_by_chapter = {
+            normalize_article(job.general_condition.article): job for job in jobs
+        }
+
+        # Pass 2: draft each selected chapter exactly once. Selected sub-articles
+        # collapse onto their chapter so one article is drafted per chapter.
         drafts: List[DraftingResult] = []
+        drafted_chapters: set = set()
         for article in vote.selected_articles:
-            job = jobs_by_article.get(article)
+            chapter = gc_index.chapter_of(article)
+            if chapter in drafted_chapters:
+                continue
+            drafted_chapters.add(chapter)
+            job = jobs_by_chapter.get(chapter)
             if job is None:
-                # Voted by the LLM but no SC section maps to it: still draft from
-                # the GC article alone so the selection is honoured (or skipped
-                # by the drafter if the GC article cannot be resolved).
+                # Selected but no SC section maps to the chapter: still draft the
+                # whole chapter (or skip if the GC chapter cannot be resolved).
                 job = DraftingJob(
-                    general_condition=gc_index.resolve(article),
+                    general_condition=gc_index.resolve_chapter(chapter),
                     related_special_conditions=[],
                 )
             drafts.append(self._drafter.draft_job(job, term_sheet))
 
         logger.info(
-            "Two-pass workflow complete: %d selected, %d drafted, %d skipped.",
+            "Two-pass workflow complete: %d article(s) selected across %d chapter(s), "
+            "%d drafted, %d skipped.",
             len(vote.selected_articles),
+            len(drafted_chapters),
             sum(1 for draft in drafts if not draft.skipped),
             sum(1 for draft in drafts if draft.skipped),
         )
         return TwoPassResult(vote=vote, drafts=drafts)
-
-    def _build_jobs_by_article(
-        self, special_conditions: ParsedDocument, gc_index: GeneralConditionsIndex
-    ) -> Dict[str, DraftingJob]:
-        sc_sections = self._sc_parser.parse(parsed_document_to_sc_input(special_conditions))
-        mappings = self._mapper.map(sc_sections)
-        jobs = DraftingJobBuilder(gc_index).build(mappings)
-        return {normalize_article(job.general_condition.article): job for job in jobs}

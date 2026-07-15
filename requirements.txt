@@ -4,5 +4,7 @@ typing_extensions>=4.9
 python-dotenv>=1.0,<2
 openai>=1.40,<2
 
-# Windows-only: MS Word COM automation. Not installable on macOS/Linux.
+# Windows-only: MS Word COM automation, used to both read the .docx templates
+# and write the drafted Special Conditions as a native clone of the GC template.
+# Not installable on macOS/Linux.
 pywin32>=306; sys_platform == "win32"

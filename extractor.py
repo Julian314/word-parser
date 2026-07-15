@@ -52,6 +52,12 @@ _WD_UNDEFINED = 9999999  # COM sentinel returned for "mixed"/undefined propertie
 _WD_ALIGNMENT = {0: "left", 1: "center", 2: "right", 3: "justify"}
 _MSO_GROUP = 6  # Shape.Type value for a grouped shape (holds child shapes)
 
+# A hierarchical *article* number has at least two dot-separated numeric groups
+# (e.g. '8.1', '8.2.3').  A single-level marker ('1.', 'a.', '(i)') does not and,
+# inside body text, denotes an ordinary list item rather than an article heading.
+_MULTILEVEL_NUMBER_RE = re.compile(r"\d+\.\d+")
+_NUMBER_GROUP_RE = re.compile(r"\d+")
+
 # Word control characters: \r paragraph mark, \x07 cell mark, \x0b soft break,
 # \f page break.  Stripped so downstream text is clean.
 _CONTROL_CHARS = re.compile(r"[\r\x07\x0b\f]")
@@ -75,6 +81,15 @@ def _clean_shape_text(text: str) -> str:
     text = text.replace("\r", "\n").replace("\x0b", "\n")
     lines = [line.rstrip() for line in text.split("\n")]
     return "\n".join(lines).strip()
+
+
+def file_sha256(path: str) -> str:
+    """Return the SHA-256 hex digest of a file's raw bytes (streamed in chunks)."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 @dataclass
@@ -318,9 +333,27 @@ class HierarchyBuilder:
     def _is_heading_style(style_name: Optional[str]) -> bool:
         return bool(style_name) and style_name.strip().lower().startswith("heading")
 
+    def _is_article_heading(self, raw: RawParagraph) -> bool:
+        """Whether a *numbered* paragraph belongs to the article numbering.
+
+        Genuine article headings are either marked by Word as headings (a
+        heading outline level or a ``Heading`` style) or carry a hierarchical
+        dotted number such as ``8.1``.  A single-level body-list marker
+        (``1.``, ``a.``, ``(i)``) sitting in body text is an ordinary list item
+        and must stay *content*: otherwise it - and every article after it - is
+        torn out of the article it belongs to.
+        """
+        is_heading_outline = (
+            raw.outline_level is not None
+            and raw.outline_level < _WD_OUTLINE_LEVEL_BODY_TEXT
+        )
+        if is_heading_outline or self._is_heading_style(raw.formatting.style_name):
+            return True
+        return bool(_MULTILEVEL_NUMBER_RE.search(raw.list_string))
+
     def _is_structural(self, raw: RawParagraph) -> bool:
         if raw.list_string:
-            return True
+            return self._is_article_heading(raw)
         if not self.treat_heading_styles_as_structural:
             return False
         is_heading_outline = (
@@ -331,8 +364,13 @@ class HierarchyBuilder:
 
     @staticmethod
     def _depth(raw: RawParagraph) -> int:
-        """Unified 1-based depth: list level for numbered items, else outline level."""
+        """Unified 1-based depth: dotted article level, else list/outline level."""
         if raw.list_string:
+            groups = _NUMBER_GROUP_RE.findall(raw.list_string)
+            # A dotted article number ('8.2.3') encodes its own depth; a plain
+            # single-level marker falls back to Word's list level.
+            if len(groups) >= 2:
+                return len(groups)
             return max(1, raw.list_level)
         if raw.outline_level is not None and raw.outline_level < _WD_OUTLINE_LEVEL_BODY_TEXT:
             return raw.outline_level
@@ -369,7 +407,12 @@ class HierarchyBuilder:
                 stack[-1].children.append(node)
                 stack.append(node)
             else:
-                stack[-1].add_paragraph(raw.text, raw.formatting)
+                text = raw.text
+                if raw.list_string:
+                    # A numbered body-list item that is *not* an article heading
+                    # keeps its marker so the list survives in the article body.
+                    text = f"{raw.list_string} {text}".strip()
+                stack[-1].add_paragraph(text, raw.formatting)
 
         root_nodes = sentinel.children
 
@@ -398,13 +441,6 @@ class DocxTemplateParser:
         if not os.path.exists(self.filepath):
             raise FileNotFoundError(f"Cannot find document at: {self.filepath}")
 
-    def _source_sha256(self) -> str:
-        digest = hashlib.sha256()
-        with open(self.filepath, "rb") as handle:
-            for chunk in iter(lambda: handle.read(65536), b""):
-                digest.update(chunk)
-        return digest.hexdigest()
-
     def parse(self) -> ParsedDocument:
         """Open the document in Word, extract it, and build the parsed model."""
         with WordApplication() as word_app:
@@ -424,7 +460,7 @@ class DocxTemplateParser:
         metadata = DocumentMetadata(
             document_type=self.document_type,
             source_filename=os.path.basename(self.filepath),
-            content_sha256=self._source_sha256(),
+            content_sha256=file_sha256(self.filepath),
             word_version=word_version,
         )
         parsed = ParsedDocument(metadata=metadata, root_nodes=root_nodes)

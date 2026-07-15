@@ -21,6 +21,7 @@ from special_conditions.adapters import (  # noqa: E402
     parsed_document_to_plain_text,
     parsed_document_to_sc_input,
 )
+from special_conditions.parser import StructuredTextParser  # noqa: E402
 
 
 def _sample_document() -> ParsedDocument:
@@ -62,6 +63,40 @@ def test_parsed_document_to_plain_text_is_readable():
     assert "(Article 2.1 General Conditions)" in text
     assert "[shape] Use term sheet limits." in text
     assert "Band | Rate" in text
+
+
+def test_multiline_shape_with_list_round_trips_as_one_block():
+    # A shape whose text is an instruction followed by a numbered + bullet list.
+    node = DocumentNode(
+        depth=1,
+        list_string="1.1",
+        heading_text="Exclusions",
+        content=[
+            ShapeBlock(
+                name="Text Box 1",
+                text="Insert the following exclusions:\n1. War\n2. Terrorism\n- Nuclear risk",
+            )
+        ],
+    )
+    document = ParsedDocument(
+        metadata=DocumentMetadata(
+            document_type=DocumentType.SPECIAL_CONDITIONS,
+            source_filename="sc.docx",
+            content_sha256="feed",
+        ),
+        root_nodes=[node],
+    )
+
+    sections = StructuredTextParser().parse(parsed_document_to_sc_input(document))
+    content = sections[0].content
+
+    # The whole shape (regular text + list items) survives as ONE shape block...
+    assert [tag.kind.value for tag in content] == ["shape"]
+    assert content[0].text == "Insert the following exclusions:\n1. War\n2. Terrorism\n- Nuclear risk"
+    # ...and the list is rendered inside the double curly braces, not outside.
+    assert content[0].render() == (
+        "{{Insert the following exclusions:\n1. War\n2. Terrorism\n- Nuclear risk}}"
+    )
 
 
 def _run_all():
