@@ -49,6 +49,13 @@ _WD_ALERTS_NONE = 0
 _MSO_AUTOMATION_SECURITY_FORCE_DISABLE = 3  # block macros in opened documents
 _WD_FORMAT_DOCX = 16  # wdFormatDocumentDefault -> a plain .docx
 _WD_STORY = 6  # Selection.EndKey unit: move to the very end of the document
+_WD_UNDERLINE_NONE = 0
+
+# Built-in style IDs are language-independent, unlike style names ("Normal",
+# "Title", "Heading 1"), so they are safer as fallbacks on localized Office.
+_WD_STYLE_NORMAL = -1
+_WD_STYLE_HEADING_1 = -2
+_WD_STYLE_TITLE = -63
 
 # A drafted heading line, e.g. "2.1. Business Covered" or "3. Policy Terms".
 _HEADING_RE = re.compile(r"^(?P<num>\d+(?:\.\d+)*)\.\s+(?P<title>.+)$")
@@ -240,15 +247,21 @@ class TemplateBackedWriter:
         if not first:
             selection.TypeParagraph()
         self._apply_style(document, selection, block)
-        # Set direct italic explicitly (True/False) so it never leaks between
-        # paragraphs regardless of the applied paragraph style.
+        # Clear direct character formatting so no previous run-level overrides
+        # leak into this paragraph (e.g. Title formatting carrying into body).
+        try:
+            selection.Font.Reset()
+        except Exception:  # pragma: no cover - depends on Office build
+            selection.Font.Bold = False
+            selection.Font.Italic = False
+            selection.Font.Underline = _WD_UNDERLINE_NONE
         selection.Font.Italic = block.italic
         selection.TypeText(block.text)
 
     def _apply_style(self, document, selection, block: RenderedBlock) -> None:
         """Apply the template style for ``block``'s role, with a safe fallback."""
-        name, fallback = self._resolve_style(block)
-        for candidate in (name, fallback):
+        name, fallback_name, fallback_id = self._resolve_style(block)
+        for candidate in (name, fallback_name):
             if not candidate:
                 continue
             try:
@@ -256,15 +269,23 @@ class TemplateBackedWriter:
                 return
             except Exception:  # style name absent in this document -> try fallback
                 continue
+        # Final fallback via language-independent built-in style id.
+        try:
+            selection.Style = document.Styles(fallback_id)
+            return
+        except Exception as exc:
+            raise RuntimeError(
+                f"Could not apply any style for block role={block.role!r}, depth={block.depth}."
+            ) from exc
 
-    def _resolve_style(self, block: RenderedBlock) -> "Tuple[Optional[str], str]":
-        """Return ``(preferred_style_name, fallback_builtin_style)`` for a block."""
+    def _resolve_style(self, block: RenderedBlock) -> "Tuple[Optional[str], str, int]":
+        """Return ``(preferred_name, fallback_name, fallback_builtin_id)``."""
         if block.role == _ROLE_TITLE:
-            return "Title", "Heading 1"
+            return "Title", "Heading 1", _WD_STYLE_TITLE
         if block.role == _ROLE_HEADING:
             depth = min(block.depth, _MAX_HEADING_DEPTH)
-            return self._heading_styles.get(depth), f"Heading {depth}"
-        return self._body_style, "Normal"
+            return self._heading_styles.get(depth), f"Heading {depth}", _WD_STYLE_HEADING_1 - (depth - 1)
+        return self._body_style, "Normal", _WD_STYLE_NORMAL
 
 
 def write_drafted_docx(
