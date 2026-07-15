@@ -1,17 +1,25 @@
-"""Tests for the .docx writer (pure Python; python-docx, no MS Word needed)."""
+"""Tests for the .docx writer's pure logic (no MS Word / COM needed).
+
+The native Word rendering (:class:`docx_writer.TemplateBackedWriter`) drives the
+MS Word COM server and can only run on Windows with Word installed, so it is not
+exercised here.  These tests cover the platform-independent pieces: how drafted
+articles are turned into styled paragraphs and how the template's paragraph
+style names are sampled per heading depth.
+"""
 
 from __future__ import annotations
 
 import os
 import sys
-import tempfile
-from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from docx import Document  # noqa: E402
-
-from docx_writer import DraftedDocxWriter, write_drafted_docx  # noqa: E402
+from docx_writer import (  # noqa: E402
+    RenderedBlock,
+    build_style_map,
+    plan_draft,
+    write_drafted_docx,
+)
 from models import (  # noqa: E402
     DocumentMetadata,
     DocumentNode,
@@ -34,14 +42,23 @@ def _gc_template() -> ParsedDocument:
         depth=2,
         list_string="1.1",
         heading_text="Business Covered",
-        heading_formatting=Formatting(style_name="Heading 2", font_name="Calibri", font_size_pt=12.0, bold=True),
+        heading_formatting=Formatting(
+            style_name="Heading 2", font_name="Calibri", font_size_pt=12.0, bold=True
+        ),
     )
     scope = DocumentNode(
         depth=1,
         list_string="1",
         heading_text="Scope of the Agreement",
-        heading_formatting=Formatting(style_name="Heading 1", font_name="Calibri", font_size_pt=14.0, bold=True),
-        content=[ParagraphBlock(text="Body.", formatting=Formatting(font_name="Calibri", font_size_pt=11.0))],
+        heading_formatting=Formatting(
+            style_name="Heading 1", font_name="Calibri", font_size_pt=14.0, bold=True
+        ),
+        content=[
+            ParagraphBlock(
+                text="Body.",
+                formatting=Formatting(style_name="Normal", font_name="Calibri", font_size_pt=11.0),
+            )
+        ],
         children=[sub],
     )
     return ParsedDocument(
@@ -83,91 +100,62 @@ def _skipped() -> DraftingResult:
     )
 
 
-def _write(drafts) -> Document:
-    directory = Path(tempfile.mkdtemp())
-    out = directory / "drafted.docx"
-    DraftedDocxWriter(template=_gc_template()).write(drafts, out)
-    assert out.exists()
-    return Document(str(out))
+def test_plan_draft_classifies_headings_and_body():
+    blocks = plan_draft(_drafted())
+    by_text = {b.text: b for b in blocks}
 
-
-def test_headings_and_body_are_written_with_styles():
-    document = _write([_drafted()])
-    by_text = {p.text: p for p in document.paragraphs if p.text}
-
-    # Article and sub-article lines become Word headings at the right depth.
-    assert by_text["3. Policy Terms"].style.name == "Heading 1"
-    assert by_text["3.1. Duration"].style.name == "Heading 2"
+    # Article and sub-article lines become headings at the right depth.
+    assert by_text["3. Policy Terms"].role == "heading"
+    assert by_text["3. Policy Terms"].depth == 1
+    assert by_text["3.1. Duration"].role == "heading"
+    assert by_text["3.1. Duration"].depth == 2
     # Clause text and the {term sheet wording} line are body paragraphs.
-    assert by_text["The following policy terms apply."].style.name == "Normal"
-    assert "{Policy term: 10 to 30 years.}" in by_text
+    assert by_text["The following policy terms apply."].role == "body"
+    assert by_text["{Policy term: 10 to 30 years.}"].role == "body"
+    # Blank lines are dropped.
+    assert all(b.text.strip() for b in blocks)
 
 
-def test_heading_formatting_is_taken_from_the_template():
-    document = _write([_drafted()])
-    article = next(p for p in document.paragraphs if p.text == "3. Policy Terms")
-    run = article.runs[0]
-    assert run.font.name == "Calibri"
-    assert run.font.size.pt == 14.0  # depth-1 heading size from the template
-    assert run.font.bold is True
+def test_plan_draft_skipped_article_keeps_traceable_placeholder():
+    blocks = plan_draft(_skipped())
+
+    assert blocks[0].role == "heading"
+    assert "6.3" in blocks[0].text
+    note = blocks[1]
+    assert note.role == "body"
+    assert note.italic is True
+    assert "No draft produced" in note.text and "not found" in note.text
 
 
-def test_template_heading_style_name_is_used_with_fallback():
-    # depth-1 uses a real built-in style; depth-2 uses a style absent from a
-    # fresh document, which must fall back to the built-in heading level.
-    sub = DocumentNode(
-        depth=2,
-        list_string="1.1",
-        heading_text="Sub",
-        heading_formatting=Formatting(style_name="Nonexistent GC Style", font_name="Arial"),
-    )
-    top = DocumentNode(
-        depth=1,
-        list_string="1",
-        heading_text="Top",
-        heading_formatting=Formatting(style_name="Heading 4", font_name="Arial"),
-        children=[sub],
-    )
-    template = ParsedDocument(
-        metadata=DocumentMetadata(
-            document_type=DocumentType.GENERAL_CONDITIONS,
-            source_filename="gc.docx",
-            content_sha256="c0ffee",
-        ),
-        root_nodes=[top],
-    )
+def test_build_style_map_samples_style_names_per_depth():
+    heading_styles, body_style = build_style_map(_gc_template())
 
-    directory = Path(tempfile.mkdtemp())
-    out = directory / "styled.docx"
-    DraftedDocxWriter(template=template).write([_drafted()], out)
-    by_text = {p.text: p for p in Document(str(out)).paragraphs if p.text}
-
-    assert by_text["3. Policy Terms"].style.name == "Heading 4"  # template style name
-    assert by_text["3.1. Duration"].style.name == "Heading 2"  # fallback (style absent)
+    assert heading_styles == {1: "Heading 1", 2: "Heading 2"}
+    assert body_style == "Normal"
 
 
-def test_skipped_article_keeps_a_traceable_placeholder():
-    document = _write([_skipped()])
-    texts = [p.text for p in document.paragraphs if p.text]
-    assert any("6.3" in t for t in texts)
-    assert any("No draft produced" in t and "not found" in t for t in texts)
+def test_build_style_map_handles_missing_template():
+    heading_styles, body_style = build_style_map(None)
+
+    assert heading_styles == {}
+    assert body_style is None
 
 
-def test_write_drafted_docx_from_result():
+def test_write_drafted_docx_requires_template_path():
     result = TwoPassResult(
         vote=MajorityVoteResult(threshold=2, total_runs=3),
         drafts=[_drafted(), _skipped()],
     )
-    directory = Path(tempfile.mkdtemp())
-    out = directory / "result.docx"
-    returned = write_drafted_docx(result, out, template=_gc_template())
+    try:
+        write_drafted_docx(result, "out.docx", template=_gc_template())
+    except ValueError as exc:
+        assert "template_path is required" in str(exc)
+    else:  # pragma: no cover - the call must raise without a template path
+        raise AssertionError("write_drafted_docx must require a template_path")
 
-    assert returned == str(out)
-    document = Document(str(out))
-    texts = [p.text for p in document.paragraphs if p.text]
-    assert "Special Conditions" in texts  # title
-    assert "3. Policy Terms" in texts
-    assert any("No draft produced" in t for t in texts)
+
+def test_rendered_block_defaults_to_non_italic():
+    assert RenderedBlock("body", 1, "text").italic is False
 
 
 def _run_all():

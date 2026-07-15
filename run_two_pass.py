@@ -210,15 +210,24 @@ def main(argv=None) -> int:
         text = draft.clause_text or f"[NO OUTPUT] {draft.error}".strip()
         (drafts_dir / f"{_slug(draft.article)}.txt").write_text(text + "\n", encoding="utf-8")
 
-    # Also assemble every drafted article into one Word document whose heading/
-    # body styling mirrors the General Conditions template it was drafted from.
-    docx_path = out_dir / "drafted_special_conditions.docx"
-    write_drafted_docx(result, docx_path, template=gc_doc)
+    # Also assemble every drafted article into one Word document that is a native
+    # clone of the General Conditions template, preserving its exact styles,
+    # headers, footers and margins. This requires the GC .docx (mode A) on a
+    # Windows machine with MS Word installed.
+    if args.gc_docx:
+        docx_path = out_dir / "drafted_special_conditions.docx"
+        write_drafted_docx(result, docx_path, template=gc_doc, template_path=args.gc_docx)
+        logger.info("Drafted DOCX: %s", docx_path)
+    else:
+        docx_path = None
+        logger.info(
+            "Skipping DOCX assembly: native rendering requires the GC .docx "
+            "(mode A --gc-docx) on Windows with MS Word."
+        )
 
     logger.info("Done. Selected articles: %s", result.vote.selected_articles)
     logger.info("Audit JSON: %s", result_json)
     logger.info("Drafted articles: %s (%d files)", drafts_dir, len(result.drafts))
-    logger.info("Drafted DOCX: %s", docx_path)
     return 0
 
 
