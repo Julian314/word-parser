@@ -29,7 +29,7 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import Tuple
+from typing import Optional, Tuple
 
 from dotenv import load_dotenv
 from openai import OpenAI
@@ -37,6 +37,7 @@ from openai import OpenAI
 from extractor import DocxTemplateParser
 from models import DocumentType, ParsedDocument
 from special_conditions import (
+    AnchorStore,
     CachingLLMClient,
     FunctionLLMClient,
     LLMConfig,
@@ -46,6 +47,8 @@ from special_conditions import (
     TreatyDraftingWorkflow,
 )
 from special_conditions.adapters import parsed_document_to_plain_text
+from special_conditions.anchors import AnchorMatcher
+from anchor_extractor import AnchorTreatyExtractor
 from docx_writer import write_drafted_docx
 from template_store import TemplateStore
 
@@ -63,6 +66,34 @@ def parse_args(argv=None) -> argparse.Namespace:
     # Mode B: use a prebuilt templates JSON + term-sheet text.
     parser.add_argument("--templates-json", help="Path to prebuilt templates JSON (mode B).")
     parser.add_argument("--term-sheet-txt", help="Path to term-sheet text file (mode B).")
+
+    # Anchor Treaties (optional, independent of the template input mode): inject
+    # previously signed Special Conditions chapters as few-shot drafting guides.
+    parser.add_argument(
+        "--anchors-docx",
+        nargs="*",
+        help="Signed Special Conditions .docx anchors to parse via pywin32 (Windows).",
+    )
+    parser.add_argument(
+        "--anchors-json",
+        help="Prebuilt anchor library JSON (cross-platform; alternative to --anchors-docx).",
+    )
+    parser.add_argument(
+        "--anchors-out",
+        help="When parsing --anchors-docx, also persist the anchor library to this JSON path.",
+    )
+    parser.add_argument(
+        "--anchor-limit",
+        type=int,
+        default=3,
+        help="Max anchor chapters injected per drafted chapter (default: 3).",
+    )
+    parser.add_argument(
+        "--anchor-threshold",
+        type=float,
+        default=0.6,
+        help="Min fuzzy title similarity [0-1] for an anchor to match (default: 0.6).",
+    )
 
     parser.add_argument("--out-dir", default="out", help="Directory for all outputs.")
     parser.add_argument("--year", type=int, default=None, help="Treaty year label (mode A).")
@@ -163,6 +194,41 @@ def load_inputs(args: argparse.Namespace) -> Tuple[ParsedDocument, ParsedDocumen
     return gc_doc, sc_doc, term_text
 
 
+def load_anchor_matcher(args: argparse.Namespace) -> Optional[AnchorMatcher]:
+    """Build a fuzzy anchor matcher from prebuilt JSON or freshly parsed anchors.
+
+    Returns ``None`` when no anchors are supplied, in which case drafting runs
+    exactly as before (no few-shot examples injected).
+    """
+    if args.anchors_json and args.anchors_docx:
+        raise SystemExit("Use either --anchors-json or --anchors-docx, not both.")
+
+    if args.anchors_json:
+        store = AnchorStore.load(args.anchors_json)
+        logger.info(
+            "Loaded %d anchor treaty(ies) from %s",
+            len(store.library.treaties),
+            args.anchors_json,
+        )
+    elif args.anchors_docx:
+        # Windows + MS Word required: parse the signed treaties via pywin32.
+        logger.info("Parsing %d anchor treaty(ies) from DOCX...", len(args.anchors_docx))
+        store = AnchorTreatyExtractor().extract(args.anchors_docx)
+        if args.anchors_out:
+            store.save(args.anchors_out)
+    else:
+        return None
+
+    matcher = store.matcher(threshold=args.anchor_threshold, limit=args.anchor_limit)
+    logger.info(
+        "Anchor matching enabled: %d chapter(s) available, limit=%d, threshold=%.2f.",
+        len(store.library.all_chapters()),
+        args.anchor_limit,
+        args.anchor_threshold,
+    )
+    return matcher
+
+
 def main(argv=None) -> int:
     load_dotenv()
     args = parse_args(argv)
@@ -187,6 +253,7 @@ def main(argv=None) -> int:
             args.cache_dir,
             args.cache_sampled,
         )
+    anchor_matcher = load_anchor_matcher(args)
     workflow = TreatyDraftingWorkflow(
         client,
         selection_config=LLMConfig(
@@ -201,6 +268,7 @@ def main(argv=None) -> int:
         ),
         runs=args.runs,
         threshold=args.threshold,
+        anchor_matcher=anchor_matcher,
     )
     result = workflow.run(gc_doc, sc_doc, term_text)
 

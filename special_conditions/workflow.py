@@ -19,6 +19,7 @@ from typing import List, Optional
 
 from models import ParsedDocument
 
+from .anchors import AnchorProvider
 from .clause_drafting import ClauseDrafter
 from .drafting import (
     DraftingJobBuilder,
@@ -61,6 +62,7 @@ class TreatyDraftingWorkflow:
         mapper: Optional[ConditionMapper] = None,
         runs: int = 3,
         threshold: int = 2,
+        anchor_matcher: Optional[AnchorProvider] = None,
     ) -> None:
         self._sc_parser = sc_parser or StructuredTextParser()
         self._mapper = mapper or ConditionMapper()
@@ -70,7 +72,13 @@ class TreatyDraftingWorkflow:
             runs=runs,
             threshold=threshold,
         )
-        self._drafter = ClauseDrafter(client, drafting_config or LLMConfig(temperature=0.0))
+        # Anchor examples (if any) are injected by the drafter as it builds each
+        # chapter's raw LLM prompt; passing None keeps Pass 2 anchor-free.
+        self._drafter = ClauseDrafter(
+            client,
+            drafting_config or LLMConfig(temperature=0.0),
+            anchor_matcher=anchor_matcher,
+        )
 
     def run(
         self,

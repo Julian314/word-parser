@@ -66,6 +66,23 @@ def build_selection_messages(gc_outline: str, term_sheet: str) -> List[ChatMessa
 
 DRAFTING_SYSTEM_PROMPT = "You are an expert life reinsurance treaty drafter."
 
+# Appended to the system prompt only when anchor examples are supplied, so the
+# no-anchor prompt stays byte-identical to the original.
+DRAFTING_ANCHOR_SYSTEM_SUFFIX = (
+    " When previously signed anchor examples are provided, mirror their legal "
+    "style, structure and phrasing, while sourcing every fact, figure, party name "
+    "and date solely from the Term Sheet."
+)
+
+# Instructional header placed above the injected few-shot anchor chapters.
+DRAFTING_ANCHOR_EXAMPLES_HEADER = (
+    "ANCHOR EXAMPLES:\n"
+    "The following are the corresponding chapters from previously signed, final "
+    "Special Conditions treaties. Use them as references for tone, structure and "
+    "legal wording only. Do NOT copy their specific figures, party names or dates "
+    "- those must come exclusively from the Term Sheet above."
+)
+
 DRAFTING_USER_TEMPLATE = """Task:
 Draft the Special Conditions article using:
 1. General Conditions article
@@ -101,13 +118,34 @@ TERM SHEET:
 
 
 def build_drafting_messages(
-    gc_article_text: str, sc_template_sections: str, term_sheet: str
+    gc_article_text: str,
+    sc_template_sections: str,
+    term_sheet: str,
+    anchor_examples: str = "",
 ) -> List[ChatMessage]:
-    """Build the Pass 2 (clause drafting) system + user messages."""
+    """Build the Pass 2 (clause drafting) system + user messages.
+
+    ``anchor_examples`` is an optional, pre-rendered block of previously signed
+    Special Conditions chapters (see
+    :func:`special_conditions.anchors.render_anchor_examples`).  When empty, the
+    returned messages are byte-identical to the original, anchor-free prompt;
+    when present, the few-shot examples are appended to the user payload and the
+    system prompt is augmented to explain how to use them.  Injecting anchors as
+    a labelled tail block (rather than as separate chat turns) keeps the whole
+    instruction in one deterministic prompt - important for auditable legal
+    drafting - and never disturbs the strict output-format contract above.
+    """
     user = DRAFTING_USER_TEMPLATE.replace("{gc_article_text}", gc_article_text.strip())
     user = user.replace("{sc_template_sections}", sc_template_sections.strip())
     user = user.replace("{term_sheet}", term_sheet.strip())
+
+    system = DRAFTING_SYSTEM_PROMPT
+    anchor_examples = (anchor_examples or "").strip()
+    if anchor_examples:
+        user = f"{user.rstrip()}\n\n{DRAFTING_ANCHOR_EXAMPLES_HEADER}\n\n{anchor_examples}\n"
+        system = DRAFTING_SYSTEM_PROMPT + DRAFTING_ANCHOR_SYSTEM_SUFFIX
+
     return [
-        ChatMessage(role=ChatRole.SYSTEM, content=DRAFTING_SYSTEM_PROMPT),
+        ChatMessage(role=ChatRole.SYSTEM, content=system),
         ChatMessage(role=ChatRole.USER, content=user),
     ]

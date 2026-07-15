@@ -21,6 +21,17 @@ from .adapters import (
     parsed_document_to_sc_input,
     render_node_text,
 )
+from .anchors import (
+    AnchorChapter,
+    AnchorLibrary,
+    AnchorMatch,
+    AnchorMatcher,
+    AnchorProvider,
+    AnchorStore,
+    AnchorTreaty,
+    chapters_from_parsed_document,
+    render_anchor_examples,
+)
 from .clause_drafting import ClauseDrafter, render_sc_sections
 from .drafting import (
     DraftingJobBuilder,
@@ -74,6 +85,13 @@ from .selection import ArticleSelector, parse_selection
 from .workflow import TreatyDraftingWorkflow
 
 __all__ = [
+    "AnchorChapter",
+    "AnchorLibrary",
+    "AnchorMatch",
+    "AnchorMatcher",
+    "AnchorProvider",
+    "AnchorStore",
+    "AnchorTreaty",
     "ArticleSelection",
     "ArticleSelectionRun",
     "ArticleSelector",
@@ -114,9 +132,11 @@ __all__ = [
     "build_drafting_messages",
     "build_gc_outline",
     "build_selection_messages",
+    "chapters_from_parsed_document",
     "normalize_article",
     "parse_condition_mappings",
     "parse_selection",
+    "render_anchor_examples",
     "restrict_outline",
     "sc_covered_articles",
     "parsed_document_to_plain_text",
