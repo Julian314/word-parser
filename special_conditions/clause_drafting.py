@@ -12,7 +12,7 @@ import logging
 from typing import Callable, List, Optional, Sequence
 
 from .anchors import AnchorProvider, render_anchor_examples
-from .drafting import normalize_article
+from .articles import normalize_article
 from .llm import LLMClient, LLMError
 from .llm_prompts import build_drafting_messages
 from .models import (

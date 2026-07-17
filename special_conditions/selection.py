@@ -16,7 +16,7 @@ import re
 from concurrent.futures import Executor, ThreadPoolExecutor
 from typing import Dict, List, Optional
 
-from .drafting import _article_sort_key, normalize_article
+from .articles import article_sort_key, normalize_article
 from .llm import LLMClient, LLMError
 from .llm_prompts import build_selection_messages
 from .models import (
@@ -196,7 +196,7 @@ class ArticleSelector:
 
         selected = sorted(
             (article for article, votes in counts.items() if votes >= self._threshold),
-            key=_article_sort_key,
+            key=article_sort_key,
         )
         logger.info(
             "article selection: %d/%d valid run(s); %d article(s) reached threshold %d.",

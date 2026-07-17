@@ -35,7 +35,7 @@ from pydantic import BaseModel, Field
 from models import SCHEMA_VERSION, ParsedDocument
 
 from .adapters import render_node_text
-from .drafting import normalize_article
+from .articles import normalize_article
 
 logger = logging.getLogger(__name__)
 

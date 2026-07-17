@@ -32,13 +32,13 @@ from .anchors import (
     chapters_from_parsed_document,
     render_anchor_examples,
 )
+from .articles import article_sort_key, normalize_article
 from .clause_drafting import ClauseDrafter, render_sc_sections
 from .drafting import (
     DraftingJobBuilder,
     GeneralConditionsIndex,
     build_drafting_jobs,
     build_gc_outline,
-    normalize_article,
     parse_condition_mappings,
     restrict_outline,
     sc_covered_articles,
@@ -128,6 +128,7 @@ __all__ = [
     "StructuredTextParser",
     "TreatyDraftingWorkflow",
     "TwoPassResult",
+    "article_sort_key",
     "build_drafting_jobs",
     "build_drafting_messages",
     "build_gc_outline",

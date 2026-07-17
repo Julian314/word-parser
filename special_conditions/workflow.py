@@ -20,12 +20,12 @@ from typing import List, Optional
 from models import ParsedDocument
 
 from .anchors import AnchorProvider
+from .articles import normalize_article
 from .clause_drafting import ClauseDrafter
 from .drafting import (
     DraftingJobBuilder,
     GeneralConditionsIndex,
     build_gc_outline,
-    normalize_article,
     parse_condition_mappings,
     restrict_outline,
     sc_covered_articles,

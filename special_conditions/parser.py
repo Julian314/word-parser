@@ -13,6 +13,7 @@ import re
 from abc import ABC, abstractmethod
 from typing import List
 
+from .articles import ARTICLE_NUM_RE
 from .models import ContentKind, ContentTag, GeneralConditionReference, ParsedSection
 
 logger = logging.getLogger(__name__)
@@ -25,8 +26,6 @@ _CONTENT_TAG_RE = re.compile(r"^\[(?P<kind>text|shape)\]\s*(?P<rest>.*)$", re.IG
 _REFERENCE_RE = re.compile(
     r"\(\s*Articles?\s+(?P<body>.*?)\s+General\s+Conditions\s*\)", re.IGNORECASE
 )
-# Individual article numbers inside a reference body, e.g. "3", "6.3".
-_ARTICLE_NUM_RE = re.compile(r"\d+(?:\.\d+)*")
 
 # Sentinel that folds a multi-line shape's text (regular text + any bullet/
 # numbered list) onto its single ``[shape]`` tag line, so the line-based
@@ -156,6 +155,6 @@ class StructuredTextParser(SpecialConditionsParser):
         results: List[GeneralConditionReference] = []
         for match in _REFERENCE_RE.finditer(line):
             raw = match.group(0).strip()
-            for article in _ARTICLE_NUM_RE.findall(match.group("body")):
+            for article in ARTICLE_NUM_RE.findall(match.group("body")):
                 results.append(GeneralConditionReference(article=article, raw=raw))
         return results

@@ -20,13 +20,13 @@ per chapter.
 from __future__ import annotations
 
 import logging
-import re
-from typing import Dict, Iterable, Iterator, List, Optional, Set, Tuple
+from typing import Dict, Iterable, Iterator, List, Optional, Set
 
 # Top-level template models (parsed Word documents).
 from models import DocumentNode, ParsedDocument
 
 from .adapters import parsed_document_to_sc_input, render_node_text
+from .articles import article_sort_key, normalize_article
 from .mapper import ConditionMapper
 from .models import (
     ConditionMapping,
@@ -38,19 +38,6 @@ from .models import (
 from .parser import SpecialConditionsParser, StructuredTextParser
 
 logger = logging.getLogger(__name__)
-
-_ARTICLE_NUM_RE = re.compile(r"\d+(?:\.\d+)*")
-
-
-def normalize_article(article: str) -> str:
-    """Canonicalize an article number, e.g. '2.1.' -> '2.1', 'Article 3' -> '3'."""
-    match = _ARTICLE_NUM_RE.search(article or "")
-    return match.group(0) if match else (article or "").strip()
-
-
-def _article_sort_key(article: str) -> Tuple[int, ...]:
-    """Natural sort key so '2.1' < '3' < '6.3' rather than lexicographic order."""
-    return tuple(int(part) for part in normalize_article(article).split(".") if part.isdigit())
 
 
 def _iter_subtree(node: DocumentNode) -> Iterator[DocumentNode]:
@@ -174,7 +161,7 @@ class DraftingJobBuilder:
                 general_condition=self._gc_index.resolve_chapter(chapter),
                 related_special_conditions=grouped[chapter],
             )
-            for chapter in sorted(grouped, key=_article_sort_key)
+            for chapter in sorted(grouped, key=article_sort_key)
         ]
         if not jobs:
             logger.warning("No GC<->SC drafting jobs were produced.")
